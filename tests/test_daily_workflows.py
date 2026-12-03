@@ -210,6 +210,37 @@ class DailyWorkflows(IsolatedCase):
         self.assertIn('--content-after-scan',self.fetch.call_args.args[0])
         self.fetch.assert_called_once(); self.send.assert_not_called(); self.alert.assert_not_called()
 
+    def test_weekly_recovers_after_scan_reports_expired_session(self):
+        replies = [
+            SimpleNamespace(returncode=0, stdout='LOGGED_IN', stderr=''),
+            SimpleNamespace(returncode=1, stdout='{"ok":false,"error_code":"auth_required"}', stderr=''),
+            SimpleNamespace(returncode=0, stdout='', stderr=''),
+            SimpleNamespace(returncode=0, stdout='{"ok":true,"homeworks":[]}', stderr=''),
+        ]
+        with patch.object(weekly, 'load_fresh_publish_cache', return_value=(None, {})), \
+                patch.object(weekly, 'fetch', self.original_fetch), \
+                patch.object(weekly.subprocess, 'run', side_effect=replies) as run:
+            self.assertEqual(self.run_weekly('--no-send'), 0)
+        check, first_scan, renewal, retry = [call.args[0] for call in run.call_args_list]
+        self.assertIn('--check', check)
+        self.assertEqual(first_scan, retry)
+        self.assertIn('--headless', renewal)
+        self.assertIn('--no-wait', renewal)
+        self.assertIn('--reuse-after', renewal)
+        self.send.assert_not_called()
+        self.alert.assert_not_called()
+
+    def test_weekly_stops_when_renewed_session_is_still_expired(self):
+        self.fetch.side_effect = weekly.AuthenticationRequired('expired')
+        with patch.object(weekly, 'load_fresh_publish_cache', return_value=(None, {})), \
+                patch.object(weekly, 'ensure_login', return_value=True) as login:
+            self.assertEqual(self.run_weekly('--no-send'), 1)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.assertEqual(login.call_count, 2)
+        self.assertFalse(login.call_args.kwargs['check'])
+        self.send.assert_not_called()
+        self.alert.assert_not_called()
+
     def test_manual_fetch_renews_expired_login_once_then_retries(self):
         self.fetch.side_effect=[weekly.AuthenticationRequired('expired'),{'ok':True,'homeworks':[]}]
         with patch.object(weekly,'ensure_login',return_value=True) as login, \

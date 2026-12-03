@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import json
 import os
 import time
 from datetime import datetime, timedelta
@@ -292,6 +293,69 @@ class AccountIsolationRegressionTests(IsolatedCase):
         self.assertFalse(self.coverage()["publishable"])
         self.assertIn("2", self.coverage()["failed_courses"])
 
+    def test_scan_cli_reports_session_expiry_mid_scan_as_auth_failure(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import scrape
+
+        ctx = MagicMock()
+        ctx.pages = [MagicMock()]
+        args = SimpleNamespace(scan_id="cli-mid-scan", debug=False, deadline_only=True,
+                               with_tests=True, refresh_courses=False, sweep=False,
+                               sweep_delay=0, lids=[], only_unsubmitted=False, days=0,
+                               with_content=False, content_after_scan=False)
+        output = StringIO()
+        with patch.object(scrape, "sync_playwright", return_value=MagicMock()), \
+                patch.object(scrape, "make_context", return_value=ctx), \
+                patch.object(scrape, "wait_authenticated", return_value=True), \
+                patch.object(scrape, "resolve_platform_identity", return_value=None), \
+                patch.object(scrape, "parse_courses", return_value=[]), \
+                patch.object(scrape, "load_course_index", return_value={"1": "A", "2": "B"}), \
+                patch.object(scrape, "load_index_meta", return_value={}), \
+                patch.object(scrape, "save_index_meta"), \
+                patch.object(scrape, "save_scan_snapshot"), \
+                patch.object(scrape, "fetch_course_both", side_effect=[
+                    ([], [], [], {"homework": "empty", "tests": "empty"}),
+                    ([], [], [], {"homework": "empty", "tests": "auth"}),
+                ]), redirect_stdout(output), redirect_stderr(StringIO()):
+            self.assertEqual(scrape._run_scan(args), 1)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result['error_code'], 'auth_required')
+        self.assertFalse(result['ok'])
+        self.assertEqual(cache_store.scan_progress('cli-mid-scan')['status'], 'auth_failed')
+        ctx.close.assert_called_once()
+
+    def test_scan_cli_reports_session_expiry_while_filling_bodies(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        import scrape
+
+        ctx = MagicMock()
+        ctx.pages = [MagicMock()]
+        args = SimpleNamespace(scan_id="cli-mid-content", debug=False, deadline_only=True,
+                               with_tests=False, refresh_courses=False, sweep=False,
+                               sweep_delay=0, lids=[], only_unsubmitted=False, days=0,
+                               with_content=False, content_after_scan=True,
+                               content_limit=0, content_window_days=7)
+        output = StringIO()
+        body_error = {"requested": 1, "ok": 0, "failed": 1, "error_code": "auth_required"}
+        with patch.object(scrape, "sync_playwright", return_value=MagicMock()), \
+                patch.object(scrape, "make_context", return_value=ctx), \
+                patch.object(scrape, "wait_authenticated", return_value=True), \
+                patch.object(scrape, "resolve_platform_identity", return_value=None), \
+                patch.object(scrape, "parse_courses", return_value=[]), \
+                patch.object(scrape, "load_course_index", return_value={"1": "A"}), \
+                patch.object(scrape, "sweep_all_courses", return_value=([], [], [], [], [], {})), \
+                patch.object(scrape, "populate_content_after_scan", return_value=body_error), \
+                redirect_stdout(output), redirect_stderr(StringIO()):
+            self.assertEqual(scrape._run_scan(args), 1)
+        self.assertEqual(json.loads(output.getvalue())['error_code'], 'auth_required')
+        ctx.close.assert_called_once()
+
     def test_content_entry_auth_failure_invalidates_scope(self):
         from unittest.mock import MagicMock, patch
         import scrape
@@ -302,6 +366,7 @@ class AccountIsolationRegressionTests(IsolatedCase):
         with patch.object(scrape, "page_is_login", return_value=True):
             result = scrape.get_hw_content(MagicMock(), "7001", False, lid="1")
         self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "auth_required")
         self.assert_old_body_hidden(key)
         self.begin("content-after-one", ["1"])
         self.commit("content-after-one", 1)

@@ -191,36 +191,30 @@ def run_list(days: int, fetch: bool, with_content: bool = False, sweep: bool = F
                     extra.append("--content-after-scan")
                 if lids:
                     extra.extend(["--lids", *[str(x) for x in lids]])
-            try:
-                data = weekly.fetch(extra or None)
-            except weekly.AuthenticationRequired:
-                run_history.emit('登录状态已过期，正在自动续登')
-                print('登录状态已过期，尝试自动续登一次…')
-                # login.py owns the shared platform lock itself. Holding it
-                # here while waiting on that subprocess would deadlock.
-                if not weekly.ensure_login(check=False):
-                    raise weekly.AuthenticationRequired('自动登录未成功，请在管理菜单的学校账号面板完成登录，再重新检索。')
-                run_history.emit('自动续登成功，正在重新检索课程')
-                if scan_id:
-                    retry_id = uuid.uuid4().hex[:12]
-                    extra = list(extra)
-                    extra[extra.index('--scan-id') + 1] = retry_id
-                    # A failed scan ID is immutable; keep its evidence and let
-                    # the same UI task follow a fresh scan for the retry.
-                    cache_store.update_task(scan_id, 'running', scan_id=retry_id)
-                data = weekly.fetch(extra or None)
+
+            def retry_scan_args(previous):
+                retry_id = uuid.uuid4().hex[:12]
+                retry = list(previous)
+                retry[retry.index('--scan-id') + 1] = retry_id
+                # Keep the failed scan intact and point the UI task to its retry.
+                cache_store.update_task(scan_id, 'running', scan_id=retry_id)
+                return retry
+
+            data = weekly.fetch_with_auth_recovery(
+                extra or None, before_retry=retry_scan_args if scan_id else None)
             warnings = data.get("warnings", {}) or {}
             sweep_meta = data.get("sweep")
             elapsed = data.get("_elapsed_sec")
             timing = data.get("timing") or {}
         except Exception as e:  # noqa: BLE001
             if isinstance(e, weekly.AuthenticationRequired):
-                error_code = 'auth_required'
+                error_code = weekly.AUTH_REQUIRED
                 error = '北化在线登录已失效，自动续登后仍未成功。请在管理菜单的学校账号面板完成登录，再重新检索。'
             else:
                 error = f"北化在线检索失败：{e}"
             lowered = str(e).lower()
-            if any(x in str(e) for x in ("未登录", "登录", "认证", "session")) or \
+            if error_code == weekly.AUTH_REQUIRED or \
+                    any(x in str(e) for x in ("未登录", "登录", "认证", "session")) or \
                     any(x in lowered for x in ("login", "auth")):
                 cache_store.invalidate_scope_scans(
                     "认证失败：请重新登录后检索，旧缓存暂不能用于发布", status='auth_failed')

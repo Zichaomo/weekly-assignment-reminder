@@ -28,6 +28,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
+from platform_auth import session_version
 from platform_lock import FetchLock, LockTimeout
 import scrape
 import local_settings
@@ -607,6 +608,7 @@ def main() -> int:
     ap.add_argument("--no-wait", action="store_true",
                     help="自动提交后只等 45 秒，不成不转人工（给定时任务用）")
     ap.add_argument("--headless", action="store_true", help="无头执行，适用于会话检查和后台自动登录")
+    ap.add_argument('--reuse-after', help='等待平台锁时如果会话被其他任务刷新，先验证并复用')
     args = ap.parse_args()
 
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
@@ -619,6 +621,10 @@ def main() -> int:
                 return 0 if ok else 1
             if args.manual:
                 return run_manual(headless=args.headless)
+            if (not args.fresh and args.reuse_after is not None
+                    and session_version(STATE_FILE) != args.reuse_after and _logged_in_via_state()):
+                print('已验证并复用其他任务刷新的北化在线会话。')
+                return 0
             return run_auto(headless=args.headless, no_wait=args.no_wait, fresh=args.fresh)
     except (LockTimeout, ValueError) as exc:
         print(f"NEED_LOGIN: {exc}")

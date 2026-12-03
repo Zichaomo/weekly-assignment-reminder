@@ -29,6 +29,7 @@ import cache_store
 import content_summary
 import image_delivery
 import run_history
+from platform_auth import AUTH_REQUIRED, AuthenticationRequired, session_version
 
 ROOT = Path(__file__).resolve().parent
 PY = sys.executable
@@ -39,10 +40,6 @@ UTF8_ENV["PYTHONIOENCODING"] = "utf-8"
 
 # 连续多少比例的门课抓取失败算「覆盖严重不完整」（与 server.py 的缓存守卫同一口径）
 MAX_FAIL_RATIO = 0.5
-
-
-class AuthenticationRequired(RuntimeError):
-    """The scraper positively identified an unauthenticated session."""
 
 
 def fetch(extra_args: list = None) -> dict:
@@ -66,11 +63,18 @@ def fetch(extra_args: list = None) -> dict:
     elapsed = time.time() - t0
     if 'ERROR: 未登录或会话已过期' in (out.stderr or ''):
         raise AuthenticationRequired('北化在线登录状态已过期')
+    try:
+        data = json.loads(out.stdout) if out.stdout else None
+    except json.JSONDecodeError:
+        if out.returncode == 0:
+            raise
+        data = None
+    if isinstance(data, dict) and data.get('error_code') == AUTH_REQUIRED:
+        raise AuthenticationRequired(data.get('error') or '北化在线登录状态已过期')
     if out.returncode != 0:
         raise RuntimeError(f"抓取失败（耗时 {elapsed:.0f} 秒）:\n{out.stdout}\n{out.stderr}")
     if not out.stdout:
         raise RuntimeError(f"抓取无输出（耗时 {elapsed:.0f} 秒）:\n{out.stderr}")
-    data = json.loads(out.stdout)
     if not data.get("ok"):
         # scrape.py 在「未登录」等情况下会输出 {"ok": false} 且退出码为 0。
         # 不在这里拦住，它就会被当成「成功的空结果」——那正是漏报的开始。
@@ -78,6 +82,19 @@ def fetch(extra_args: list = None) -> dict:
     data["_elapsed_sec"] = round(elapsed, 1)
     data["_stderr_tail"] = (out.stderr or "")[-4000:]
     return data
+
+
+def fetch_with_auth_recovery(extra_args=None, *, before_retry=None):
+    failed_state = session_version(ROOT / 'storage_state.json')
+    try:
+        return fetch(extra_args)
+    except AuthenticationRequired as exc:
+        run_history.emit('登录状态已过期，正在自动续登')
+        if not ensure_login(check=False, failed_state=failed_state):
+            raise AuthenticationRequired('北化在线自动续登未成功') from exc
+        run_history.emit('自动续登成功，正在重新检索课程')
+        retry_args = before_retry(extra_args) if before_retry is not None else extra_args
+        return fetch(retry_args)
 
 
 def load_manual() -> list:
@@ -267,7 +284,7 @@ def format_message(items: list, days: int, title: str = None,
     return "\n".join(lines).rstrip()
 
 
-def ensure_login(*, check: bool = True) -> bool:
+def ensure_login(*, check: bool = True, failed_state: str | None = None) -> bool:
     """抓取前保证有有效登录态。
 
     1. 先快速检查 storage_state；
@@ -276,6 +293,7 @@ def ensure_login(*, check: bool = True) -> bool:
     3. 仍失败 -> 返回 False，由调用方发告警让人工双击 login.bat。
     """
     if check:
+        failed_state = session_version(ROOT / 'storage_state.json')
         try:
             r = subprocess.run(
                 [PY, str(ROOT / "login.py"), "--check"],
@@ -289,9 +307,12 @@ def ensure_login(*, check: bool = True) -> bool:
             return True
 
     print("登录态失效，尝试自动登录（最多 45 秒）...", file=sys.stderr)
+    command = [PY, str(ROOT / 'login.py'), '--auto', '--headless', '--no-wait']
+    if failed_state is not None:
+        command.extend(['--reuse-after', failed_state])
     try:
         r2 = subprocess.run(
-            [PY, str(ROOT / "login.py"), "--auto", "--headless", "--no-wait"],
+            command,
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", env=UTF8_ENV, cwd=str(ROOT), timeout=120,
         )
@@ -507,7 +528,11 @@ def main() -> int:
             print("缓存不可直接发布：" + "；".join(cache_coverage["publish_block_reasons"]),
                   file=sys.stderr)
         print("抓取中..." + ("（全量扫描所有课程，约 1-3 分钟）" if not args.pool else ""))
-        if not ensure_login():
+        try:
+            if not ensure_login():
+                raise AuthenticationRequired('北化在线自动续登未成功')
+            data = fetch_with_auth_recovery(extra or None)
+        except AuthenticationRequired:
             text = ("北化在线登录态已失效，且自动登录未成功"
                     "（可能平台要求验证码，或 Edge 里存的密码已过期）。\n"
                     f"处理：双击 {ROOT.parent / 'login.bat'} 手动登录一次，再重跑作业提醒。\n"
@@ -518,9 +543,6 @@ def main() -> int:
                 print("已发送登录失效告警。" if ok else "告警发送失败（见 stderr）。", file=sys.stderr)
             return 1
 
-        # ---- 抓取：这里的失败必须告警，否则就是静默漏报 ----
-        try:
-            data = fetch(extra or None)
         except Exception as e:  # noqa: BLE001
             text = (f"抓取阶段直接失败：{type(e).__name__}\n{e}\n\n"
                     "可能原因：登录态失效、平台改版、网络或浏览器异常。\n"

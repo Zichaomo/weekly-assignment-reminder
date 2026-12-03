@@ -146,6 +146,28 @@ class LoginStateCheckTests(IsolatedCase):
                 self.assertEqual(login.main(), code)
                 self.assertEqual(output.getvalue().strip(), token)
 
+    def test_background_renewal_can_reuse_state_written_while_waiting_for_lock(self):
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                self.state_file.unlink(missing_ok=True)
+                lock = Mock()
+                lock.__enter__ = Mock(side_effect=lambda: self.state_file.write_text(
+                    '{"cookies":[],"origins":[]}', encoding='utf-8'))
+                lock.__exit__ = Mock(return_value=False)
+                argv = ['login.py', '--auto', '--headless', '--no-wait', '--reuse-after', 'missing']
+                with patch.object(login.sys, 'argv', argv), \
+                        patch.object(login, 'PROFILE_DIR', self.root / 'profile'), \
+                        patch.object(login, 'FetchLock', return_value=lock), \
+                        patch.object(login, '_logged_in_via_state', return_value=verified) as check, \
+                        patch.object(login, 'run_auto', return_value=1) as auto, \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(login.main(), 0 if verified else 1)
+                check.assert_called_once()
+                if verified:
+                    auto.assert_not_called()
+                else:
+                    auto.assert_called_once_with(headless=True, no_wait=True, fresh=False)
+
 
 class LoginEntryPointTests(unittest.TestCase):
     def setUp(self):
