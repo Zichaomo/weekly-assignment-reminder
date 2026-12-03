@@ -56,17 +56,17 @@ class DailyWorkflows(IsolatedCase):
         self.stack.enter_context(patch.object(scrape, 'sync_playwright', side_effect=AssertionError('browser forbidden')))
         self.seed()
 
-    def seed(self):
+    def seed(self, scan_id='daily'):
         version = cache_store.version_hash(self.index)
-        cache_store.begin_scan('daily', mode='test', expected_lids=self.index,
+        cache_store.begin_scan(scan_id, mode='test', expected_lids=self.index,
                                tests_requested=True, course_index_version=version)
         for lid in self.index:
             deadline = (datetime.now() + timedelta(days=int(lid)+1)).strftime('%Y-%m-%d %H:%M')
-            cache_store.commit_course_scan('daily', lid=lid, course=self.index[lid],
+            cache_store.commit_course_scan(scan_id, lid=lid, course=self.index[lid],
                 homeworks=[{'hwtid':lid, 'title':'任务'+lid, 'deadline':deadline,
                             'submitted':True}], tests=[], homework_status='ok',
                 tests_status='ok', index_version=version)
-        cache_store.update_scan('daily', status='complete', finished_at=time.time())
+        cache_store.update_scan(scan_id, status='complete', finished_at=time.time())
         self.seed_contents()
 
     def seed_contents(self):
@@ -125,6 +125,26 @@ class DailyWorkflows(IsolatedCase):
         cache_store.bind_identity('second', allow_change=True)
         self.assertFalse(cache_store.get_item(item['item_key'])['reminder_excluded'])
         self.assertEqual(self.set_reminder(item, True), 409)
+
+    def test_relogin_keeps_skipped_assignment_out_of_both_scheduled_messages(self):
+        cache_store.bind_identity('original-account')
+        skipped = hub.run_list(7, False)['rows'][0]
+        self.assertEqual(self.set_reminder(skipped, True), 200)
+        cache_store.invalidate_scope_scans('列表扫描登录态失效', status='auth_failed')
+        self.assertFalse(weekly.load_fresh_publish_cache()[1]['publishable'])
+        cache_store.bind_identity('original-account')
+        self.seed('after-login')
+        self.assertEqual(self.set_reminder(skipped, False), 409)
+        self.send.side_effect = None
+        self.send.return_value = (0, '', '')
+        self.assertEqual(self.run_weekly('--days', '7'), 0)
+        self.assertEqual(self.send.call_count, 2)
+        for call in self.send.call_args_list:
+            self.assertNotIn(skipped['title'], call.args[0])
+            self.assertIn('任务2', call.args[0])
+        self.assertTrue(cache_store.get_item(skipped['item_key'])['reminder_excluded'])
+        cache_store.bind_identity('other-account', allow_change=True)
+        self.assertFalse(cache_store.get_item(skipped['item_key'])['reminder_excluded'])
 
     def test_filters_lists_and_audience_preview_use_same_rules(self):
         self.assertEqual(hub.run_list(1, False)['rows'], [])

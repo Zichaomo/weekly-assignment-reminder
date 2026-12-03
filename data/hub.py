@@ -885,7 +885,7 @@ def run_content(hwtid: str = "", item_keys=None, hwtids=None, force: bool = Fals
                         page.goto(scrape.SSO_LOGIN, wait_until="domcontentloaded", timeout=60000)
                         if not scrape.wait_authenticated(page, ctx, timeout=12):
                             cache_store.invalidate_scope_scans(
-                                "正文任务认证失败；旧扫描结果不可当作最新成功")
+                                "正文任务认证失败；旧扫描结果不可当作最新成功", status='auth_failed')
                             return {"ok": False, "requested": len(selected),
                                     "cached": len(fresh), "ok_count": 0,
                                     "failed": 0, "remaining": remaining,

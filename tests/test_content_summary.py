@@ -342,6 +342,44 @@ class ManualContentReview(IsolatedCase):
         with self.assertRaises(cache_store.VersionConflict):
             self.save('include', '失败的原文')
 
+    def test_relogin_reuses_manual_review_only_after_verifying_unchanged_source(self):
+        cache_store.bind_identity('original-user')
+        self.save('include', '人工整理后的要求')
+        old_version = cache_store.get_item(self.key)['source_version']
+        for _ in range(2):
+            cache_store.invalidate_scope_scans('登录状态已过期', status='auth_failed')
+        unavailable = cache_store.get_item(self.key)
+        self.assertEqual(unavailable['content_summary']['status'], 'unavailable')
+        self.assertNotIn('人工整理后的要求', weekly.format_message([unavailable], 7))
+        cache_store.bind_identity('original-user')
+        self.write_body('v1')
+        current = cache_store.get_item(self.key)
+        self.assertNotEqual(current['source_version'], old_version)
+        self.assertEqual(current['content_summary']['origin'], 'manual')
+        self.assertIn('人工整理后的要求', weekly.format_message([current], 7))
+        with self.assertRaises(cache_store.VersionConflict):
+            self.save('omit', version=old_version)
+
+        self.save('omit')
+        cache_store.invalidate_scope_scans('登录状态已过期', status='auth_failed')
+        self.write_body('v1')
+        self.assertEqual(cache_store.get_item(self.key)['content_summary']['status'], 'generic_only')
+        cache_store.invalidate_scope_scans('再次登录状态过期', status='auth_failed')
+        self.write_body('v2')
+        self.assertTrue(cache_store.get_item(self.key)['content_review_stale'])
+        self.write_body('v1')
+        self.assertNotIn('content_review', cache_store.get_item(self.key))
+
+    def test_relogin_then_account_change_cannot_reuse_previous_review(self):
+        cache_store.bind_identity('original-user')
+        self.save('include', '旧账号的推送正文')
+        cache_store.invalidate_scope_scans('会话过期', status='auth_failed')
+        cache_store.bind_identity('different-user', allow_change=True)
+        self.write_body('v1')
+        current = cache_store.get_item(self.key)
+        self.assertTrue(current['content_review_stale'])
+        self.assertNotIn('旧账号的推送正文', weekly.format_message([current], 7))
+
     def test_other_scope_and_old_identity_cannot_read_or_save_confirmation(self):
         self.save('include', '私有确认文本')
         self.use_explicit_account('other-owner')

@@ -468,6 +468,53 @@ class PaginationFlowTests(IsolatedCase):
         self.assertFalse(scrape._retry_list_url_usable(TRANSFER))
         self.assertTrue(scrape._retry_list_url_usable(PAGE1))
 
+    def test_first_list_timeout_reopens_course_and_uses_fresh_transfer(self):
+        self.write_config({'scan': {'direct_course_entry': False}})
+        course = BASE + '/meol/lesson/enter_course.jsp?lid=123&t=hw'
+        fresh = TRANSFER + '-fresh'
+        page = PagedFakePage({course: {'text': '电路原理 课程作业'},
+                            fresh: {'redirect': PAGE1}, PAGE1: hw_page([1], 1)}, course)
+        navigate = page.goto
+
+        def goto(url, **kwargs):
+            if url == TRANSFER:
+                page.gotos.append(url)
+                raise scrape.PlaywrightTimeoutError('Page.goto: Timeout 12000ms exceeded.')
+            return navigate(url, **kwargs)
+
+        page.goto = goto
+        with patch.object(scrape, 'get_column_href', side_effect=[TRANSFER, fresh]) as get_href:
+            rows, _, _, statuses = scrape.fetch_course_both(
+                None, page, '123', '电路原理', return_status=True)
+        self.assertEqual([row['hwtid'] for row in rows], ['1'])
+        self.assertEqual(statuses['homework'], 'ok')
+        self.assertEqual(page.gotos, [course, TRANSFER, course, fresh])
+        self.assertEqual([call.args[1] for call in get_href.call_args_list], ['课程作业', '课程作业'])
+
+    def test_first_list_timeout_only_renews_once_and_stops_on_login(self):
+        self.write_config({'scan': {'direct_course_entry': False}})
+        course = BASE + '/meol/lesson/enter_course.jsp?lid=123&t=hw'
+        for login_redirect in (False, True):
+            with self.subTest(login_redirect=login_redirect):
+                page = PagedFakePage({course: {'text': '电路原理 课程作业'}}, course)
+                navigate = page.goto
+
+                def goto(url, **kwargs):
+                    if url == TRANSFER:
+                        page.gotos.append(url)
+                        if login_redirect:
+                            page.url = 'https://sidportal.buct.edu.cn/login'
+                        raise scrape.PlaywrightTimeoutError('Page.goto: Timeout 12000ms exceeded.')
+                    return navigate(url, **kwargs)
+
+                page.goto = goto
+                expected = '登录/认证页' if login_redirect else 'Timeout 12000ms'
+                with patch.object(scrape, 'get_column_href', return_value=TRANSFER), \
+                        self.assertRaisesRegex(RuntimeError, expected):
+                    scrape.fetch_course_both(None, page, '123', '电路原理')
+                expected_urls = [course, TRANSFER] if login_redirect else [course, TRANSFER, course, TRANSFER]
+                self.assertEqual(page.gotos, expected_urls)
+
     def test_cross_course_next_is_rejected(self):
         routes = {
             PAGE1: hw_page(range(1, 31), 34,

@@ -189,7 +189,17 @@ def _invalidate_scope_state(con: sqlite3.Connection, scope: str, reason: str,
     """Invalidate old scan coverage and, when account certainty changed, bodies."""
     now = time.time()
     if bump_generation:
-        _advance_identity_generation(con, scope)
+        generation = _advance_identity_generation(con, scope)
+        if status == 'auth_failed':
+            # Keep publishing choices for this account, while requiring fresh
+            # platform coverage and body content after renewal.
+            for table in ('assignment_reminder_exclusions', 'content_reviews'):
+                con.execute(
+                    f"""UPDATE {table} SET identity_generation=?
+                        WHERE identity_generation=? AND item_key IN (
+                          SELECT item_key FROM assignments
+                          WHERE account_scope=? AND platform=?)""",
+                    (generation, generation - 1, scope, PLATFORM))
         con.execute(
             """UPDATE assignment_contents SET status='identity_changed', error=?
                WHERE item_key IN (
@@ -1049,6 +1059,12 @@ def content_due(scope: str | None = None, *, days: int = 14, limit: int | None =
     return out if limit is None or int(limit) <= 0 else out[:int(limit)]
 
 
+def _content_version(source_version, generation):
+    if source_version and generation:
+        return version_hash({"source": source_version, "identity_generation": generation})
+    return source_version
+
+
 def save_content(item_key: str, result: dict, *, ttl_sec: int | None = None,
                  scope: str | None = None,
                  expected_identity_generation: int | None = None) -> dict:
@@ -1069,18 +1085,29 @@ def save_content(item_key: str, result: dict, *, ttl_sec: int | None = None,
         old = con.execute(
             """SELECT source_version,revision,identity_generation
                FROM assignment_contents WHERE item_key=?""", (item_key,)).fetchone()
-        same_identity = bool(
-            old and int(old["identity_generation"] or 0) == generation)
+        old_generation = int(old["identity_generation"] or 0) if old else 0
+        same_identity = bool(old and old_generation == generation)
         old_version = old["source_version"] if same_identity else None
-        new_version = result.get("source_version")
+        source_version = result.get("source_version")
         # Identity changes must invalidate even an open editor whose source
         # bytes happen to be identical under the new account.
-        if new_version and generation:
-            new_version = version_hash({"source": new_version, "identity_generation": generation})
+        new_version = _content_version(source_version, generation)
         revision = int(old["revision"] if old else 0)
         if new_version and (not same_identity or new_version != old_version):
             revision += 1
-            con.execute('UPDATE content_reviews SET valid=0 WHERE item_key=?', (item_key,))
+            if (old and not same_identity and result.get("status", "ready") == "ready"
+                    and not result.get("error")
+                    and _content_version(source_version, old_generation) == old["source_version"]):
+                # An authentication reset carries the review to this generation.
+                # Only an exact source match may make it usable again.
+                con.execute(
+                    """UPDATE content_reviews SET source_version=?
+                       WHERE item_key=? AND identity_generation=? AND source_version=? AND valid=1""",
+                    (new_version, item_key, generation, old["source_version"]))
+            con.execute(
+                """UPDATE content_reviews SET valid=0 WHERE item_key=?
+                   AND (identity_generation<>? OR source_version<>?)""",
+                (item_key, generation, new_version))
             con.execute(
                 """UPDATE content_views SET review_status='needs_review'
                    WHERE item_key=? AND source_version<>?""",

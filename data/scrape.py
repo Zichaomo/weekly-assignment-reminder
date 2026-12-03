@@ -464,6 +464,11 @@ def _collect_list_pages(page, kind: str, source: str, lid: str, deadline: float,
             try:
                 page.goto(current, wait_until="domcontentloaded",
                           timeout=_budget_ms(deadline))
+            except PlaywrightTimeoutError as exc:
+                if page_is_login(page):
+                    return [], "auth", "列表页跳到了登录/认证页", first_landed
+                status = "incomplete" if first_landed else "entry_timeout"
+                return [], status, f"列表页加载失败：{exc}", first_landed
             except Exception as exc:  # noqa: BLE001
                 return [], "incomplete", f"列表页加载失败：{exc}", first_landed
             _ensure_budget(deadline, f"{kind} 列表第 {page_count + 1} 页加载")
@@ -646,9 +651,8 @@ def fetch_course_both(ctx, page, lid: str, name: str, debug: bool = False,
                       empty_retries: int = 2, return_status: bool = False):
     """Fetch both columns in one course context without treating empty as failure.
 
-    Only an *invalid/unknown* empty page is retried, and only that column is
-    revisited.  A valid empty table is accepted immediately.  Explicit
-    ``want_tests=False`` never touches the test column.
+    A confirmed empty table is accepted immediately. A timeout opening the
+    homework list may get a fresh column link from the course page once.
     """
     notes: list[str] = []
     statuses = {"homework": "invalid", "tests": "disabled" if not want_tests else "invalid"}
@@ -656,60 +660,65 @@ def fetch_course_both(ctx, page, lid: str, name: str, debug: bool = False,
     settings = cache_store.cache_settings()
     deadline = time.monotonic() + max(5.0, float(settings["course_timeout_sec"]))
 
-    enter_course_page(page, lid, name, deadline)
-    if page_is_login(page):
-        raise RuntimeError("认证上下文失效：课程入口跳到了登录页")
-    if not wait_text(page, "课程作业", timeout=min(12.0, max(0.1, deadline - time.monotonic()))):
-        raise RuntimeError("课程页未出现「课程作业」入口")
-    ok, why = validate_course_context(page, lid, name)
-    if not ok:
-        raise RuntimeError(why)
-    _ensure_budget(deadline, "进入课程页")
+    def read_course_entries():
+        _ensure_budget(deadline, "进入课程页")
+        enter_course_page(page, lid, name, deadline)
+        if page_is_login(page):
+            raise RuntimeError("认证上下文失效：课程入口跳到了登录页")
+        if not wait_text(page, "课程作业", timeout=min(12.0, max(0.1, deadline - time.monotonic()))):
+            raise RuntimeError("课程页未出现「课程作业」入口")
+        ok, why = validate_course_context(page, lid, name)
+        if not ok:
+            raise RuntimeError(why)
+        _ensure_budget(deadline, "获取栏目入口")
+        return {
+            "homework": (get_column_href(page, "课程作业", timeout=min(10.0, max(0.1, deadline - time.monotonic())))
+                         if want_homework else None),
+            "test": (get_column_href(page, "在线测试", retries=2) if want_tests else None),
+        }
 
-    hw_href = (get_column_href(page, "课程作业", timeout=min(10.0, max(0.1, deadline - time.monotonic())))
-               if want_homework else None)
-    test_href = (get_column_href(page, "在线测试", timeout=min(1.2, max(0.1, deadline - time.monotonic())), retries=2)
-                 if want_tests else None)
-    if want_homework and not hw_href:
+    entries = read_course_entries()
+    if want_homework and not entries["homework"]:
         raise RuntimeError("取不到「课程作业」链接")
-    if want_tests and not test_href:
-        notes.append("no-test-link")
-
-    landed_first: dict[str, str] = {}
 
     def load_column(href: str, kind: str) -> tuple[list[dict], str, str]:
         last_status, last_why = "invalid", "未加载"
         attempts = max(1, int(empty_retries) + 1)
+        source = href
+        first_landed = ""
+        entry_renewed = False
         for attempt in range(attempts):
             _ensure_budget(deadline, f"{kind} 列表")
-            source = href if attempt == 0 else landed_first.get(kind)
-            if not source:
-                return [], "incomplete", (f"{last_why}；首次列表地址未落地，"
-                                          "拒绝重放一次性栏目入口")
             rows, status, why, landed = _collect_list_pages(
                 page, kind, source, lid, deadline, debug,
                 f"sweep_{lid}" if kind == "homework" else f"sweeptest_{lid}")
-            if landed and kind not in landed_first:
-                landed_first[kind] = landed
+            first_landed = first_landed or landed
             last_status, last_why = status, why
             if status in ("ok", "empty"):
                 return rows, status, why
             if status == "auth":
                 return [], status, why
-            if attempt + 1 < attempts:
-                if time.monotonic() >= deadline:
-                    last_status, last_why = "incomplete", "课程时间预算耗尽"
-                    break
-                retry_url = landed_first.get(kind)
-                if not _retry_list_url_usable(retry_url):
-                    last_status, last_why = (
-                        "incomplete", f"{why}；落地列表地址不可安全重试")
-                    break
+            if attempt + 1 == attempts:
+                break
+            if time.monotonic() >= deadline:
+                return [], "incomplete", "课程时间预算耗尽"
+            if _retry_list_url_usable(first_landed):
+                source = first_landed
                 print(f"    {name}: {kind} 页面未确认（{why}），从落地列表地址只重试该栏目 "
                       f"{attempt + 1}/{attempts - 1}", file=sys.stderr)
-        return [], last_status, last_why
+            elif kind == "homework" and status == "entry_timeout" and not entry_renewed:
+                entry_renewed = True
+                print(f"    {name}: {kind} 列表首次跳转超时，返回课程页重新获取栏目入口", file=sys.stderr)
+                entries.update(read_course_entries())
+                source = entries[kind]
+                if not source:
+                    return [], "incomplete", f"{why}；重新进入课程后找不到栏目入口"
+            else:
+                return [], "incomplete", f"{why}；落地列表地址不可安全重试"
+        return [], "incomplete" if last_status == "entry_timeout" else last_status, last_why
 
     hw_rows: list[dict] = []
+    hw_href = entries["homework"]
     if hw_href:
         hw_rows, statuses["homework"], evidence["homework"] = load_column(hw_href, "homework")
         if statuses["homework"] == "empty":
@@ -718,6 +727,7 @@ def fetch_course_both(ctx, page, lid: str, name: str, debug: bool = False,
             raise RuntimeError(f"作业列表未确认完整：{evidence['homework']}")
 
     test_rows: list[dict] = []
+    test_href = entries["test"]
     if want_tests and test_href:
         test_rows, statuses["tests"], evidence["tests"] = load_column(test_href, "test")
         if statuses["tests"] == "empty":
@@ -725,6 +735,7 @@ def fetch_course_both(ctx, page, lid: str, name: str, debug: bool = False,
         if statuses["tests"] in ("invalid", "incomplete", "auth"):
             notes.append("tests-invalid")
     elif want_tests:
+        notes.append("no-test-link")
         statuses["tests"] = "no_entry"
 
     if return_status:
@@ -1101,7 +1112,8 @@ def sweep_all_courses(ctx, page, debug=False, delay=None, skip_lids=None,
                 "_deadlines": [r.get("deadline") for r in rows if r.get("deadline")],
             })
             if tests_status == "auth":
-                cache_store.invalidate_scope_scans("认证上下文失效：测试栏目返回登录页", scope=scope)
+                cache_store.invalidate_scope_scans(
+                    "认证上下文失效：测试栏目返回登录页", scope=scope, status='auth_failed')
                 break
             if scan_id:
                 cache_store.commit_course_scan(
@@ -1150,7 +1162,8 @@ def sweep_all_courses(ctx, page, debug=False, delay=None, skip_lids=None,
             # Once authentication is gone, every following course would produce
             # the same false failure.  Stop instead of burning the whole scan.
             if "认证上下文失效" in str(e) or page_is_login(page):
-                cache_store.invalidate_scope_scans("认证上下文失效：课程扫描中断", scope=scope)
+                cache_store.invalidate_scope_scans(
+                    "认证上下文失效：课程扫描中断", scope=scope, status='auth_failed')
                 print("  认证上下文已失效，停止本轮扫描。", file=sys.stderr)
                 break
         time.sleep(delay)
@@ -1850,7 +1863,7 @@ def get_hw_content(ctx, hwtid: str, debug: bool = False,
             5.0, float(cache_store.cache_settings()["course_timeout_sec"]))
         page.goto(course_url, wait_until="domcontentloaded", timeout=_budget_ms(course_deadline))
         if page_is_login(page):
-            cache_store.invalidate_scope_scans("认证上下文失效：正文课程入口返回登录页")
+            cache_store.invalidate_scope_scans("认证上下文失效：正文课程入口返回登录页", status='auth_failed')
             return {"ok": False, "hwtid": hwtid,
                     "error": "认证上下文失效：进入所属课程时跳到了登录页", "url": course_url}
         if not wait_text(page, "课程作业",
@@ -1877,7 +1890,7 @@ def get_hw_content(ctx, hwtid: str, debug: bool = False,
             if inner is not None or time.monotonic() >= deadline:
                 break
             if page_is_login(page):
-                cache_store.invalidate_scope_scans("认证上下文失效：正文页返回登录页")
+                cache_store.invalidate_scope_scans("认证上下文失效：正文页返回登录页", status='auth_failed')
                 return {"ok": False, "hwtid": hwtid,
                         "error": "认证上下文失效：作业正文页跳到了登录页", "url": url}
             time.sleep(0.2)
@@ -2482,7 +2495,7 @@ def main():
                     page = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
                     page.goto(SSO_LOGIN, wait_until="domcontentloaded", timeout=60000)
                     if not wait_authenticated(page, ctx, timeout=12):
-                        cache_store.invalidate_scope_scans("认证失败：正文 CLI 登录态失效")
+                        cache_store.invalidate_scope_scans("认证失败：正文 CLI 登录态失效", status='auth_failed')
                         print(json.dumps({"ok": False, "error": "未登录或会话已过期，请运行 login.py"}, ensure_ascii=False))
                         return 1
                     cached = next((x for x in cache_store.load_items(include_inactive=True)
