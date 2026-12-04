@@ -2,14 +2,76 @@ import io
 import json
 import threading
 import time
+from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from helpers import IsolatedCase
 import cache_store
 
 
 class RunHistoryTests(IsolatedCase):
+    def test_slow_navigation_separates_redirect_document_and_dom_time(self):
+        import run_history
+
+        destination = 'https://example.invalid/a?token=fixture-secret'
+        first = SimpleNamespace(timing={'startTime': 1000}, redirected_from=None)
+        request = SimpleNamespace(timing={'startTime': 1125, 'responseEnd': 80}, redirected_from=first)
+        response = SimpleNamespace(status=200, url=destination, request=request)
+        page = Mock()
+        page.goto.return_value = response
+        page.evaluate.return_value = {'url':destination, 'response_end':205, 'dom_ready':570}
+        diagnostic = io.StringIO()
+        with patch.object(run_history.time, 'perf_counter', side_effect=[0., 0., 1.5, 1.5]), \
+                redirect_stderr(diagnostic), run_history.timed_operation('课程'):
+            self.assertIs(run_history.navigate(page, destination, '作业列表导航', timeout=3000), response)
+        for part in ('重定向 1 次', '重定向耗时 125ms', '主文档 80ms', '文档后到 DOM 就绪 365ms'):
+            self.assertIn(part, diagnostic.getvalue())
+        page.goto.assert_called_once()
+        page.evaluate.assert_called_once()
+        self.assertNotIn('fixture-secret', diagnostic.getvalue())
+
+    def test_timing_is_saved_once_for_worker_and_subprocess_stderr(self):
+        import run_history
+
+        output = io.StringIO()
+        token = run_history.current_task.set('in-process-body')
+        try:
+            with redirect_stderr(output), run_history.timed_operation('正文'), run_history.phase('详情导航'):
+                pass
+        finally:
+            run_history.current_task.reset(token)
+        with redirect_stderr(run_history.TaskStream(output, 'child-scan')), \
+                run_history.timed_operation('课程'), run_history.phase('列表导航'):
+            pass
+
+        for task in ('in-process-body', 'child-scan'):
+            events = run_history.events(task)
+            self.assertEqual(len(events), 1)
+            self.assertTrue(events[0]['message'].startswith('计时｜'))
+
+    def test_background_login_supplies_task_id_and_keeps_standalone_timing(self):
+        import run_history
+        import weekly
+
+        result = SimpleNamespace(returncode=0, stdout='', stderr=(
+            '计时｜自动登录｜打开认证入口 1.25 秒\n'
+            'ignored output token=fixture-secret\n'))
+        with patch.object(weekly.subprocess, 'run', return_value=result) as child:
+            token = run_history.current_task.set('timed-login')
+            try:
+                self.assertTrue(weekly.ensure_login(check=False))
+            finally:
+                run_history.current_task.reset(token)
+        self.assertEqual(child.call_args.kwargs['env'][run_history.TASK_ENV], 'timed-login')
+
+        diagnostic = io.StringIO()
+        with patch.object(weekly.subprocess, 'run', return_value=result), redirect_stderr(diagnostic):
+            self.assertTrue(weekly.ensure_login(check=False))
+        self.assertIn('计时｜自动登录｜打开认证入口', diagnostic.getvalue())
+        self.assertNotIn('fixture-secret', diagnostic.getvalue())
+
     def scan_with_counts(self, scan_id, *, done, failed=0, status='complete', lids=None):
         lids = lids or [str(number) for number in range(1, 11)]
         cache_store.begin_scan(scan_id, mode='test', expected_lids=lids,

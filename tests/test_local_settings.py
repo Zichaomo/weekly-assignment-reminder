@@ -255,24 +255,31 @@ class LocalSettingsTests(IsolatedCase):
     def test_managed_credentials_override_browser_autofill(self):
         import login
         from unittest.mock import Mock
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stderr, redirect_stdout
         import io
+        import run_history
         user, password = Mock(), Mock()
         values = {'user': 'old-account', 'password': 'old-password'}
         user.input_value.side_effect = lambda **kw: values['user']
         password.input_value.side_effect = lambda **kw: values['password']
-        user.fill.side_effect = lambda value: values.update(user=value)
-        password.fill.side_effect = lambda value: values.update(password=value)
+        user.fill.side_effect = lambda value, **kw: values.update(user=value)
+        password.fill.side_effect = lambda value, **kw: values.update(password=value)
+        timing = io.StringIO()
         with patch.object(self.settings, 'credentials', return_value=('managed-account', 'managed-password')), \
                 patch.object(login, 'ensure_password_tab', return_value=True), \
                 patch.object(login, 'find_login_frame', return_value=Mock()), \
                 patch.object(login, 'is_new_sso', return_value=True), \
-                patch.object(login, '_visible', side_effect=[user, password]), \
+                patch.object(login, '_editable_form', return_value=(user, password)), \
+                patch.object(login, 'has_captcha', return_value=False), \
                 patch.object(login, '_sync_values') as sync, \
                 patch.object(login, '_click_submit', return_value='ok'), \
-                patch.object(login.time, 'sleep'), redirect_stdout(io.StringIO()):
+                patch.object(login.time, 'sleep'), redirect_stdout(io.StringIO()), \
+                redirect_stderr(timing), run_history.timed_operation('自动登录'):
             self.assertEqual(login.auto_submit(Mock()), 'ok')
-        self.assertTrue(sync.call_args.args[1:] == ('managed-account', 'managed-password'))
+        sync.assert_called_once_with(user, password, 'managed-account', 'managed-password')
+        for stage in ('切换密码标签', '确认输入框可用', '读取控制台凭据', '填写账号密码', '操作提交按钮'):
+            self.assertIn(stage, timing.getvalue())
+        self.assertNotIn('managed-password', timing.getvalue())
 
     def test_first_run_status_is_local_and_completion_creates_safe_config(self):
         self.config_path.unlink()

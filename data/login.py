@@ -24,6 +24,7 @@ Edge 自动填充和密码库提供兼容兜底，认证成功后保存 cookie /
 import argparse
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
@@ -32,6 +33,7 @@ from platform_auth import session_version
 from platform_lock import FetchLock, LockTimeout
 import scrape
 import local_settings
+import run_history
 
 # Windows 下子进程 stdout 默认 GBK，父进程按 utf-8 读会乱码，统一强制 utf-8
 for _stream in (sys.stdout, sys.stderr):
@@ -42,6 +44,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 BASE = "https://course.buct.edu.cn"
 LOGIN_URL = BASE + "/meol/homepage/common/sso_login.jsp"   # 免密入口（不是 /meol）
+REMINDER_URL = BASE + '/meol/welcomepage/student/interaction_reminder_v8.jsp'
+REMINDER_REFERER = BASE + '/meol/welcomepage/student/index.jsp'
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_DIR = ROOT / "browser-profile"
@@ -51,6 +55,8 @@ SHOT_FILE = ROOT / "login_result.png"
 AUTO_TIMEOUT_SEC = 150    # 自动阶段等待上限（秒）
 MANUAL_TIMEOUT_SEC = 300  # 转人工后留给用户点滑块/输验证码的时间
 POLL_STEP = 2
+LOGIN_READY_TIMEOUT_SEC = 4
+FORM_FILL_TIMEOUT_SEC = 4
 
 
 # ---------------------------------------------------------------- 启动浏览器
@@ -89,27 +95,61 @@ def is_logged_in(page) -> bool:
     return scrape.page_authenticated(page)
 
 
+def _probe_reminder_page(page) -> bool:
+    """Accept only the protected reminder panel at the exact browser destination."""
+    try:
+        response = run_history.navigate(page, REMINDER_URL, '待办页探针导航',
+                                        timeout=2500, referer=REMINDER_REFERER)
+        if (response is None or response.status != 200
+                or response.url != REMINDER_URL or page.url != REMINDER_URL):
+            return False
+        with run_history.phase('待办页探针校验'):
+            if scrape.page_is_login(page):
+                return False
+            text = page.inner_text('body', timeout=500).lower()
+            if any(marker in text for marker in (
+                    'permission denied', '登录时间超时', '请重新登录', '用户身份错误',
+                    '您尚未登录', '没有权限', '无权访问', '只有注册用户才可以提交错误报告')):
+                return False
+            # The authenticated panel also renders these containers with zero homework rows.
+            return bool(page.eval_on_selector('body', """body =>
+                !!body.querySelector('#reminderwrap, .reminderwrap') &&
+                !!body.querySelector('#reminderbody, .reminderbody') &&
+                !!body.querySelector('#reminder, .reminder, #systemreminder, .systemreminder')
+            """))
+    except PlaywrightError:
+        return False
+
+
 def _logged_in_via_state() -> bool:
     """用 storage_state.json 新建无头上下文判断登录是否仍有效。
 
     必须与 scrape.py 同路径（launch + new_context(storage_state=...)），
     不能查持久 profile —— 那是另一份登录态，会误报 NEED_LOGIN。
 
-    从 SSO 入口等待平台页面证据，等待上限与抓取入口一致。
-    /meol 根地址可能返回未登录首页，不能用于二次判定。
+    待办页能确认现有 MEOL 会话时直接返回。空白、出错或跳转时仍走 SSO，
+    让有效的统一认证票据有机会建立新的 MEOL 会话。
     """
     try:
         if local_settings.needs_login() or not STATE_FILE.is_file():
             return False
-        with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, channel="msedge", args=["--no-sandbox"])
+        with run_history.timed_operation('检查已保存会话'), ExitStack() as resources:
+            with run_history.phase('启动 Edge'):
+                p = resources.enter_context(sync_playwright())
+                browser = p.chromium.launch(headless=True, channel="msedge", args=["--no-sandbox"])
             try:
-                ctx = browser.new_context(storage_state=str(STATE_FILE), ignore_https_errors=True)
-                page = ctx.new_page()
-                page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
-                return scrape.wait_authenticated(page, ctx, timeout=12)
+                with run_history.phase('加载已保存会话'):
+                    ctx = browser.new_context(storage_state=str(STATE_FILE), ignore_https_errors=True)
+                    page = ctx.new_page()
+                if _probe_reminder_page(page):
+                    print('会话检查：待办页探针已验证北化在线会话。', file=sys.stderr)
+                    return True
+                run_history.navigate(page, LOGIN_URL, '打开认证入口', timeout=30000)
+                with run_history.phase('验证北化在线会话'):
+                    return scrape.wait_authenticated(page, ctx, timeout=12)
             finally:
-                browser.close()
+                with run_history.phase('关闭 Edge'):
+                    browser.close()
     except (OSError, ValueError, PlaywrightError):
         return False
 
@@ -121,30 +161,68 @@ def is_new_sso(page) -> bool:
     return ("sidportal" in u) or ("experimental-auth-endpoint" in u)
 
 
-def ensure_password_tab(page) -> bool:
-    """新版登录页默认停在「企业微信扫码」，必须以「用户名密码」标签为前提。
-
-    这一步是改版后最关键的新增动作：以前表单在 iframe 里直接可见，
-    现在它是四个标签中的第一个，不切过去就根本填不了。
-    """
-    if not is_new_sso(page):
-        return True
+def _visible_password_tab(page):
     for sel in (".ant-tabs-tab:has-text('用户名密码')",
                 "[class*=tabs-tab]:has-text('用户名密码')"):
-        try:
-            loc = page.locator(sel).first
-            if loc.count() and loc.is_visible():
-                loc.click(timeout=4000)
-                page.wait_for_timeout(1200)
-                if page.locator("#submitBtn, input[type=password]").count():
-                    return True
-        except Exception:  # noqa: BLE001
-            continue
-    try:
-        page.get_by_text("用户名密码", exact=True).first.click(timeout=3000)
-        page.wait_for_timeout(1200)
+        tab = page.locator(sel).first
+        if tab.is_visible():
+            return tab
+    tab = page.get_by_text('用户名密码', exact=True).first
+    return tab if tab.is_visible() else None
+
+
+def _visible_login_inputs(frame, modern):
+    username = '#nameInput' if modern else "input[name='username']"
+    password = "input[type='password']" if modern else "input[name='password']"
+    return (frame.locator(f'{username}:visible').first,
+            frame.locator(f'{password}:visible').first)
+
+
+def _tab_is_selected(tab):
+    if tab is None:
         return True
-    except Exception:  # noqa: BLE001
+    return tab.evaluate("""el => {
+        const wrapper = el.closest('.ant-tabs-tab') || el;
+        const target = el.closest('[role=tab]') || wrapper.querySelector('[role=tab]') || wrapper;
+        const selected = target.getAttribute('aria-selected');
+        return selected === null ? true : selected === 'true';
+    }""", timeout=500) is not False
+
+
+def _editable_form(page, frame, modern):
+    fields = _visible_login_inputs(frame, modern)
+    states = ['不可见' if not field.is_visible() else
+              '可编辑' if field.is_editable(timeout=400) else '不可编辑' for field in fields]
+    if states != ['可编辑', '可编辑']:
+        print(f'登录输入框状态：账号框{states[0]}，密码框{states[1]}。')
+    elif not modern or _tab_is_selected(_visible_password_tab(page)):
+        return fields
+    else:
+        print('密码标签未处于选中状态。')
+    return None
+
+
+def _time_left_ms(deadline):
+    return max(1, int((deadline - time.monotonic()) * 1000))
+
+
+def ensure_password_tab(page, *, timeout=3000) -> bool:
+    """Select the password tab before using the form revealed by it."""
+    if not is_new_sso(page):
+        return True
+    deadline = time.monotonic() + timeout / 1000
+    try:
+        username, password = _visible_login_inputs(page, modern=True)
+        tab = _visible_password_tab(page)
+        if username.is_visible() and password.is_visible() and _tab_is_selected(tab):
+            return True
+        if tab is None:
+            tab = page.get_by_text('用户名密码', exact=True).first
+        tab.click(timeout=_time_left_ms(deadline))
+        username.wait_for(state='visible', timeout=_time_left_ms(deadline))
+        password.wait_for(state='visible', timeout=_time_left_ms(deadline))
+        return True
+    except PlaywrightError:
         return False
 
 
@@ -153,9 +231,9 @@ def _saved_credentials():
     try:
         sys.path.insert(0, str(ROOT))
         import edge_cred
-        return edge_cred.get_saved_credentials(verbose=True)
+        return edge_cred.get_saved_credentials()
     except Exception as e:  # noqa: BLE001
-        print(f"  凭据：读取 Edge 密码库失败（{type(e).__name__}: {e}）")
+        print(f"  凭据：读取 Edge 密码库失败（{type(e).__name__}）")
         return None, None
 
 
@@ -192,6 +270,27 @@ def find_login_frame(page):
     return None
 
 
+def _wait_for_initial_login(page) -> bool:
+    """Return whether SSO finished while waiting for its first actionable page."""
+    deadline = time.monotonic() + LOGIN_READY_TIMEOUT_SEC
+    while True:
+        if is_logged_in(page):
+            return True
+        try:
+            modern = is_new_sso(page)
+            frame = find_login_frame(page)
+            if frame is not None and all(field.is_visible() for field in _visible_login_inputs(frame, modern)):
+                return False
+            if modern and _visible_password_tab(page) is not None:
+                return False
+        except PlaywrightError:
+            pass  # The page or frame can be replaced during a redirect.
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.15, remaining))
+
+
 def read_value(loc) -> str:
     """读输入框当前值；读不到就返回空串。"""
     try:
@@ -200,13 +299,15 @@ def read_value(loc) -> str:
         return ""
 
 
-def has_captcha(page) -> bool:
+def has_captcha(page, *, visible_only=False) -> bool:
     """腾讯滑块 / 图形验证码 / 短信验证码是否已弹出（含新版页面的选择器）。"""
     try:
-        if page.locator(
+        frames = page.locator(
             "iframe[src*='captcha'], iframe[src*='turing'], iframe[id*='tcaptcha'], "
             "iframe[src*='challenge']"
-        ).count():
+        )
+        count = frames.count()
+        if count and (not visible_only or any(frames.nth(i).is_visible() for i in range(min(count, 6)))):
             return True
     except Exception:  # noqa: BLE001
         pass
@@ -242,30 +343,25 @@ def dismiss_device_dialog(page) -> bool:
     return False
 
 
-def _sync_values(fr, u_val: str, p_val: str) -> None:
+def _sync_values(u_loc, p_loc, u_val: str, p_val: str) -> None:
     """把账号密码写回 DOM 并派发 input/change 事件。
 
     自动填充（或 fill）有时只改 DOM 不触发框架事件，提交时 Angular/Vue
     从自己的模型取到的仍是空值 —— 那样点下去只会白等。
     """
+    sync = """(el, value) => {
+        const style = getComputedStyle(el);
+        if (!el.getClientRects().length || style.visibility === 'hidden' ||
+            el.readOnly || el.matches(':disabled')) return;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, value);
+        for (const name of ['input', 'change', 'blur']) {
+            el.dispatchEvent(new Event(name, {bubbles: true}));
+        }
+    }"""
     try:
-        fr.evaluate("""([u, p]) => {
-            const us = document.querySelectorAll(
-                "#nameInput, input[name='username']:not([type=hidden])");
-            const ps = document.querySelectorAll("input[type='password']");
-            const fire = (el, v) => {
-                const proto = el.tagName === 'TEXTAREA'
-                    ? window.HTMLTextAreaElement.prototype
-                    : window.HTMLInputElement.prototype;
-                const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-                setter.call(el, v);
-                el.dispatchEvent(new Event('input', {bubbles: true}));
-                el.dispatchEvent(new Event('change', {bubbles: true}));
-                el.dispatchEvent(new Event('blur', {bubbles: true}));
-            };
-            us.forEach(el => fire(el, u));
-            ps.forEach(el => fire(el, p));
-        }""", [u_val, p_val])
+        u_loc.evaluate(sync, u_val, timeout=500)
+        p_loc.evaluate(sync, p_val, timeout=500)
     except Exception as e:  # noqa: BLE001
         print(f"  提示：同步表单值失败（{type(e).__name__}），继续尝试提交")
 
@@ -273,20 +369,13 @@ def _sync_values(fr, u_val: str, p_val: str) -> None:
 def _click_submit(page, fr, p_loc):
     """点登录按钮。新版是 #submitBtn（两个框都有值才从 disabled 变可点）。"""
     if is_new_sso(page):
-        btn = _visible(page.locator("#submitBtn"))
-        if btn is not None:
-            try:
-                page.wait_for_function(
-                    "() => { const b = document.querySelector('#submitBtn');"
-                    " return !!b && !/\\bdisabled\\b/.test(b.className); }",
-                    timeout=8000)
-            except Exception:  # noqa: BLE001
-                print("  提示：登录按钮仍是禁用态（可能值没进框架模型），稍后重试")
-            try:
-                btn.click(timeout=4000)
-                return "ok"
-            except Exception as e:  # noqa: BLE001
-                print(f"  点「立即登录」失败（{type(e).__name__}），改按回车")
+        button = page.locator("#submitBtn:visible:not([class*='disabled']):not([aria-disabled='true'])").first
+        try:
+            button.click(timeout=2500, no_wait_after=True)
+            return 'ok'
+        except PlaywrightError as exc:
+            print(f"  点击「立即登录」失败（{type(exc).__name__}）")
+            return 'noclick'
 
     btn = fr.locator("button:has-text('登录'), button:has-text('立即登录'), "
                      "input[type=submit][value*='登录'], .login-btn, #loginBtn")
@@ -298,102 +387,116 @@ def _click_submit(page, fr, p_loc):
     except Exception as e:  # noqa: BLE001
         print(f"  点登录按钮失败（{type(e).__name__}），改按回车")
     try:
-        p_loc.press("Enter")
+        p_loc.press("Enter", timeout=2500)
         return "ok"
     except Exception as e:  # noqa: BLE001
-        print(f"  回车也失败：{e}")
+        print(f"  回车也失败（{type(e).__name__}）")
         return "noclick"
 
 
-def auto_submit(page) -> str:
-    """尝试自动登录一次，返回结果码：
-
-    ok       —— 已点下登录按钮
-    noframe  —— 没找到登录表单（多半已经在登录后的页面，或页面结构又变了）
-    nopass   —— 表单在，但账号密码拿不到（自动填充为空，Edge 密码库里也没有）
-    noclick  —— 填了密码但没点到登录按钮
-
-    控制台凭据优先，缺省时使用 Edge 自动填充及密码库。
-    2026-10 平台改版后新增了两步：
-      1. 登录页默认停在「企业微信扫码」标签 —— 必须切到「用户名密码」；
-      2. Edge 的自动填充绑在**旧域名** origin 上，新域名填不上 ——
-         所以自动填充只是"优先尝试"，失败就用 Edge 密码库（运行时解密）兜底。
-    """
-    if not ensure_password_tab(page):
-        return "noframe"
-    fr = find_login_frame(page)
-    if not fr:
-        return "noframe"
-
-    if is_new_sso(page):
-        u_loc = _visible(fr.locator("#nameInput"))
-        p_loc = _visible(fr.locator("input[type='password']"))
-    else:
-        u_loc = _visible(fr.locator("input[name='username']"))
-        p_loc = _visible(fr.locator("input[name='password']"))
-    if u_loc is None or p_loc is None:
-        return "noframe"
-    try:
-        u_loc.wait_for(state="visible", timeout=15000)
-        p_loc.wait_for(state="attached", timeout=5000)
-    except Exception:  # noqa: BLE001
-        return "noframe"
-
-    user, password = local_settings.credentials()
-    if user and password:
-        try:
-            u_loc.fill(user)
-            p_loc.fill(password)
-        except Exception as exc:
-            print(f"填入已保存凭据失败（{type(exc).__name__}）")
-            return 'nopass'
-        _sync_values(fr, user, password)
-        print('已填入控制台保存的学校账号凭据')
-        return _click_submit(page, fr, p_loc)
-
-    # ---- 第一步：点一下用户名，看 Edge 自动填充会不会灌值 ----
-    u_val = ""
-    for _ in range(5):
-        try:
-            u_loc.click(timeout=1000)
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(0.8)
-        u_val = read_value(u_loc)
-        if u_val:
-            break
-
-    p_val = ""
-    if u_val:
-        for _ in range(4):
+def _edge_autofill(u_loc, p_loc):
+    with run_history.phase('等待 Edge 自动填充'):
+        u_val = p_val = ""
+        for _ in range(5):
             try:
-                p_loc.click(timeout=1000)
+                u_loc.click(timeout=1000)
             except Exception:  # noqa: BLE001
                 pass
-            time.sleep(0.6)
-            p_val = read_value(p_loc)
-            if p_val:
+            time.sleep(0.8)
+            u_val = read_value(u_loc)
+            if u_val:
                 break
-        print('  Edge 已自动填充学校账号' if p_val else '  Edge 密码自动填充为空')
+        if u_val:
+            for _ in range(4):
+                try:
+                    p_loc.click(timeout=1000)
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.6)
+                p_val = read_value(p_loc)
+                if p_val:
+                    break
+            print('  Edge 已自动填充学校账号' if p_val else '  Edge 密码自动填充为空')
+    return u_val, p_val
 
-    # ---- 第二步：填充拿不到就用 Edge 密码库（新版域名必然走这里）----
-    if not u_val or not p_val:
-        user, pwd = _saved_credentials()
-        if not user or not pwd:
-            return "nopass"
+
+def _submit_login_form(page, frame, modern, user, password, *, autofilled=False):
+    deadline = time.monotonic() + FORM_FILL_TIMEOUT_SEC
+    for attempt in range(2 if modern else 1):
+        if has_captcha(page, visible_only=True):
+            return 'challenge'
         try:
-            u_loc.fill(user)
-            p_loc.fill(pwd)
-        except Exception as e:  # noqa: BLE001
-            print(f"  填入凭据失败（{type(e).__name__}）")
-            return "nopass"
-        u_val, p_val = read_value(u_loc), read_value(p_loc)
-        print('  已用 Edge 密码库填入学校账号凭据')
-    if not u_val or not p_val:
-        return "nopass"
+            if attempt:
+                with run_history.phase('重新选择密码标签'):
+                    if not ensure_password_tab(page, timeout=_time_left_ms(deadline)):
+                        break
+            with run_history.phase('确认输入框可用'):
+                fields = _editable_form(page, frame, modern)
+            if fields is None:
+                continue
+            u_loc, p_loc = fields
+            if not autofilled or attempt:
+                with run_history.phase('填写账号密码'):
+                    with run_history.phase('填写账号框'):
+                        u_loc.fill(user, timeout=min(1250, _time_left_ms(deadline)))
+                    with run_history.phase('填写密码框'):
+                        p_loc.fill(password, timeout=min(1250, _time_left_ms(deadline)))
+            with run_history.phase('同步表单输入'):
+                _sync_values(u_loc, p_loc, user, password)
+            if _editable_form(page, frame, modern) is None:
+                continue
+        except PlaywrightError as exc:
+            # A late initialization switch can hide both inputs during filling.
+            # Retry only if the password form disappeared, before any click.
+            try:
+                retry = modern and not attempt and _editable_form(page, frame, modern) is None
+            except PlaywrightError:
+                retry = False
+            if retry and time.monotonic() < deadline:
+                continue
+            print(f'填写登录表单失败（{type(exc).__name__}）')
+            return 'fill_failed'
+        if has_captcha(page, visible_only=True):
+            return 'challenge'
+        with run_history.phase('操作提交按钮'):
+            return _click_submit(page, frame, p_loc)
+    print('用户名密码标签或输入框未能保持可用。')
+    return 'noframe'
 
-    _sync_values(fr, u_val, p_val)
-    return _click_submit(page, fr, p_loc)
+
+def auto_submit(page, *, headless=False) -> str:
+    """Prepare and submit the form once, or report why no submit occurred."""
+    modern = is_new_sso(page)
+    with run_history.phase('切换密码标签'):
+        if not ensure_password_tab(page):
+            return 'noframe'
+    frame = find_login_frame(page)
+    if frame is None:
+        return 'noframe'
+
+    with run_history.phase('读取控制台凭据'):
+        user, password = local_settings.credentials()
+    if user and password:
+        print('凭据来源：控制台保存的学校账号')
+        return _submit_login_form(page, frame, modern, user, password)
+
+    fields = _visible_login_inputs(frame, modern)
+    if not (headless and modern):
+        user, password = _edge_autofill(*fields)
+        if user and password:
+            return _submit_login_form(page, frame, modern, user, password, autofilled=True)
+
+    with run_history.phase('读取 Edge 已保存凭据'):
+        user, password = _saved_credentials()
+    if user and password:
+        print('凭据来源：Edge 密码库')
+        return _submit_login_form(page, frame, modern, user, password)
+
+    if headless and modern:
+        user, password = (read_value(field) for field in fields)
+        if user and password:
+            return _submit_login_form(page, frame, modern, user, password, autofilled=True)
+    return 'nopass'
 
 
 
@@ -444,20 +547,38 @@ def launch_any(p, headless=False):
 
 
 # ---------------------------------------------------------------- 主流程
+def _enter_timed_playwright(resources):
+    """Measure runtime exit separately while preserving context manager cleanup."""
+    runtime = sync_playwright()
+    playwright = runtime.__enter__()
+
+    @resources.push
+    def exit_runtime(*exc):
+        with run_history.phase('退出 Playwright 运行时'):
+            return runtime.__exit__(*exc)
+
+    return playwright
+
+
 def run_auto(headless=False, no_wait=False, fresh=False) -> int:
     """自动登录优先；卡住则不关窗口，转人工，同一窗口继续等。"""
-    with sync_playwright() as p:
-        if fresh or local_settings.needs_login():
-            ctx = launch_fresh(p, headless=headless)
-        else:
-            ctx = launch_any(p, headless=headless)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
-        time.sleep(4)
+    with run_history.timed_operation('自动登录'), ExitStack() as resources:
+        with run_history.phase('启动 Edge'):
+            p = _enter_timed_playwright(resources)
+            if fresh or local_settings.needs_login():
+                ctx = launch_fresh(p, headless=headless)
+            else:
+                ctx = launch_any(p, headless=headless)
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        run_history.navigate(page, LOGIN_URL, '打开认证入口', timeout=60000)
+        with run_history.phase('等待登录页就绪'):
+            already_authenticated = _wait_for_initial_login(page)
 
-        if is_logged_in(page):
-            ok = save_state(ctx, page, "会话仍然有效，免登录")
-            ctx.close()
+        if already_authenticated:
+            with run_history.phase('保存会话'):
+                ok = save_state(ctx, page, "会话仍然有效，免登录")
+            with run_history.phase('关闭 Edge 会话'):
+                ctx.close()
             return 0 if ok else 1
 
         print("=" * 64)
@@ -465,93 +586,118 @@ def run_auto(headless=False, no_wait=False, fresh=False) -> int:
         if is_new_sso(page):
             print("  平台已改版为 sidportal 统一身份认证（无 iframe）——")
             print("  自动切到「用户名密码」标签，填账号密码后点「立即登录」。")
-            print("  优先读取控制台保存的凭据，随后尝试 Edge 自动填充和密码库。")
+            print("  优先读取控制台保存的凭据，后台模式随后读取 Edge 密码库。")
         else:
             print("  Edge 会自动填充账号密码，脚本自动点「登录」。")
         print("=" * 64)
 
-        result = auto_submit(page)
+        with run_history.phase('填表提交'):
+            result = 'challenge' if has_captcha(page, visible_only=True) else auto_submit(page, headless=headless)
 
         if result == "nopass":
             print("！Edge 没有自动填充密码（profile 里没存 / 密码已变）。")
             print("  请在浏览器窗口里手动输入一次账号密码并登录；")
             print("  登录成功后 Edge 会询问是否保存密码，选「保存」，下次就能全自动了。")
         elif result == "noframe":
-            print("！没找到登录表单（页面可能还在加载，或已经处于登录态）。")
+            print("！用户名密码表单尚不可用。")
+        elif result == 'fill_failed':
+            print('！账号或密码输入框填写失败，请检查登录页。')
         elif result == "noclick":
             print("！找到了密码但点不到「登录」按钮，请手动点一下。")
-        else:
+        elif result == 'challenge':
+            print('⚠️ 平台要求额外验证，请按认证页面的提示操作。')
+        elif result == 'ok':
             print("已提交登录，等待平台响应...")
+
+        if headless and no_wait and result != 'ok':
+            # A redirect can complete while the form is being inspected.
+            ok = False
+            if is_logged_in(page):
+                with run_history.phase('保存会话'):
+                    ok = save_state(ctx, page, '会话仍然有效，免登录')
+            if not ok:
+                print('后台自动登录未提交，结束等待。')
+            with run_history.phase('关闭 Edge 会话'):
+                ctx.close()
+            return 0 if ok else 1
 
         deadline = time.time() + (45 if no_wait else AUTO_TIMEOUT_SEC)
         manual_deadline = None
         submitted = result == "ok"
-        warned_captcha = False
-        warned_manual = False
+        warned_captcha = result == 'challenge'
         last_retry = 0.0
 
-        while True:
-            time.sleep(POLL_STEP)
+        authenticated = False
+        with run_history.phase('等待认证完成'):
+            while True:
+                time.sleep(POLL_STEP)
 
-            dismiss_device_dialog(page)
-            if is_logged_in(page):
-                time.sleep(1.5)
+                dismiss_device_dialog(page)
                 if is_logged_in(page):
-                    ok = save_state(ctx, page, "自动登录成功")
-                    ctx.close()
-                    return 0 if ok else 1
+                    time.sleep(1.5)
+                    if is_logged_in(page):
+                        authenticated = True
+                        break
 
-            now = time.time()
+                now = time.time()
 
-            if has_captcha(page) and not warned_captcha:
-                warned_captcha = True
-                print("=" * 64)
-                print("⚠️ 平台要求额外验证。")
-                print("   请按认证页面上的要求完成人机或短信验证，脚本会继续等，")
-                print("   一登录成功就自动保存会话并退出。")
-                print("=" * 64)
+                if has_captcha(page) and not warned_captcha:
+                    warned_captcha = True
+                    print("=" * 64)
+                    print("⚠️ 平台要求额外验证。")
+                    print("   请按认证页面上的要求完成人机或短信验证，脚本会继续等，")
+                    print("   一登录成功就自动保存会话并退出。")
+                    print("=" * 64)
 
-            # 自动阶段：每 8 秒重试一次提交（验证码过掉后 / 自动填充晚到都能补上）
-            if now < deadline and not no_wait and not warned_captcha:
-                if now - last_retry >= 8:
-                    last_retry = now
-                    if not submitted:
-                        r = auto_submit(page)
-                        submitted = r == "ok"
-                        if submitted:
-                            print("  重试提交成功，继续等待...")
+                # 自动阶段：每 8 秒重试一次提交（验证码过掉后 / 自动填充晚到都能补上）
+                if now < deadline and not no_wait and not warned_captcha:
+                    if now - last_retry >= 8:
+                        last_retry = now
+                        if not submitted:
+                            r = auto_submit(page, headless=headless)
+                            submitted = r == "ok"
+                            if submitted:
+                                print("  重试提交成功，继续等待...")
 
-            if now >= deadline:
-                if no_wait:
-                    print("自动阶段结束（--no-wait）。")
+                if now >= deadline:
+                    if no_wait:
+                        print("自动阶段结束（--no-wait）。")
+                        break
+                    if manual_deadline is None:
+                        manual_deadline = now + MANUAL_TIMEOUT_SEC
+                        print("=" * 64)
+                        print(f"自动登录还没成功。窗口保持打开，我再等 {MANUAL_TIMEOUT_SEC} 秒：")
+                        print("  请在该窗口手动完成登录（滑块 / 验证码 / 输密码都行）。")
+                        print("  成功的话我立刻保存会话；不想等了，直接关掉浏览器窗口即可。")
+                        print("=" * 64)
+
+                if manual_deadline is not None and now >= manual_deadline:
+                    print("TIMEOUT: 人工阶段也超时，未检测到登录成功。")
+                    try:
+                        page.screenshot(path=str(SHOT_FILE))
+                        print("已截图:", SHOT_FILE)
+                    except Exception:  # noqa: BLE001
+                        pass
                     break
-                if manual_deadline is None:
-                    manual_deadline = now + MANUAL_TIMEOUT_SEC
-                    print("=" * 64)
-                    print(f"自动登录还没成功。窗口保持打开，我再等 {MANUAL_TIMEOUT_SEC} 秒：")
-                    print("  请在该窗口手动完成登录（滑块 / 验证码 / 输密码都行）。")
-                    print("  成功的话我立刻保存会话；不想等了，直接关掉浏览器窗口即可。")
-                    print("=" * 64)
 
-            if manual_deadline is not None and now >= manual_deadline:
-                print("TIMEOUT: 人工阶段也超时，未检测到登录成功。")
+                # 用户手动关了窗口 -> 别再等了
                 try:
-                    page.screenshot(path=str(SHOT_FILE))
-                    print("已截图:", SHOT_FILE)
+                    if page.is_closed():
+                        print("浏览器窗口已被关闭，退出。")
+                        break
                 except Exception:  # noqa: BLE001
                     pass
-                break
 
-            # 用户手动关了窗口 -> 别再等了
-            try:
-                if page.is_closed():
-                    print("浏览器窗口已被关闭，退出。")
-                    break
-            except Exception:  # noqa: BLE001
-                pass
+        if authenticated:
+            with run_history.phase('保存会话'):
+                ok = save_state(ctx, page, "自动登录成功")
+            with run_history.phase('关闭 Edge 会话'):
+                ctx.close()
+            return 0 if ok else 1
 
         try:
-            ctx.close()
+            with run_history.phase('关闭 Edge 会话'):
+                ctx.close()
         except Exception:  # noqa: BLE001
             pass
         return 1
@@ -559,11 +705,13 @@ def run_auto(headless=False, no_wait=False, fresh=False) -> int:
 
 def run_manual(headless=False) -> int:
     """纯人工登录（保留原来的行为）。"""
-    with sync_playwright() as p:
-        ctx = (launch_fresh(p, headless=headless) if local_settings.needs_login()
-               else launch_ctx(p, headless=headless))
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=60000)
+    with run_history.timed_operation('人工登录'), ExitStack() as resources:
+        with run_history.phase('启动 Edge'):
+            p = resources.enter_context(sync_playwright())
+            ctx = (launch_fresh(p, headless=headless) if local_settings.needs_login()
+                   else launch_ctx(p, headless=headless))
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        run_history.navigate(page, LOGIN_URL, '打开认证入口', timeout=60000)
 
         print("=" * 64)
         print("浏览器已打开，请在窗口中完成统一认证登录（学号/密码/验证码）。")
@@ -572,11 +720,12 @@ def run_manual(headless=False) -> int:
 
         deadline = time.time() + MANUAL_TIMEOUT_SEC
         ok = False
-        while time.time() < deadline:
-            if is_logged_in(page):
-                ok = True
-                break
-            time.sleep(POLL_STEP)
+        with run_history.phase('等待人工认证'):
+            while time.time() < deadline:
+                if is_logged_in(page):
+                    ok = True
+                    break
+                time.sleep(POLL_STEP)
 
         if not ok:
             print("TIMEOUT: 未检测到登录成功。当前 URL:", page.url)
@@ -587,7 +736,8 @@ def run_manual(headless=False) -> int:
             ctx.close()
             return 1
 
-        ok = save_state(ctx, page, "人工登录成功")
+        with run_history.phase('保存会话'):
+            ok = save_state(ctx, page, "人工登录成功")
         try:
             body = page.inner_text("body")
             head = "\n".join(l.strip() for l in body.splitlines() if l.strip())[:500]
@@ -614,7 +764,9 @@ def main() -> int:
     PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
-        with FetchLock(wait_sec=120):
+        with ExitStack() as resources:
+            with run_history.timed_operation('登录平台锁'), run_history.phase('等待平台锁'):
+                resources.enter_context(FetchLock(wait_sec=120))
             if args.check:
                 ok = _logged_in_via_state()
                 print("LOGGED_IN" if ok else "NEED_LOGIN")
@@ -632,4 +784,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_history.run_cli(main))

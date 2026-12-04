@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+from io import StringIO
+from types import SimpleNamespace
 import time
 import unittest
 from unittest.mock import patch
@@ -129,6 +132,55 @@ class SlowParsePagedFakePage(PagedFakePage):
 
 
 class PaginationFlowTests(IsolatedCase):
+    def test_course_scan_logs_route_fallback_and_network_timing(self):
+        direct = BASE + '/meol/jpk/course/layout/newpage/index.jsp?courseId=123'
+        gateway = BASE + '/meol/lesson/enter_course.jsp?lid=123&t=hw'
+        page = PagedFakePage({gateway: {'text': '高数 课程作业'},
+                              TRANSFER: {'redirect': PAGE1},
+                              PAGE1: hw_page([1], 1)}, gateway)
+        original = page.goto
+
+        def navigate(url, **kwargs):
+            if url == direct:
+                page.gotos.append(url)
+                raise scrape.PlaywrightTimeoutError('request token=fixture-secret')
+            original(url, **kwargs)
+            return SimpleNamespace(status=200, request=SimpleNamespace(timing={
+                'domainLookupStart': 1, 'domainLookupEnd': 21,
+                'connectStart': -1, 'connectEnd': -1,
+                'requestStart': 25, 'responseStart': 125,
+            }))
+
+        page.goto = navigate
+        diagnostic = StringIO()
+        with patch.object(scrape, 'load_course_index', return_value={'123': '高数'}), \
+                patch.object(scrape, 'load_index_meta', return_value={}), \
+                patch.object(scrape, 'save_index_meta'), \
+                patch.object(scrape, 'save_scan_snapshot'), \
+                patch.object(scrape, 'get_column_href', return_value=TRANSFER), \
+                redirect_stderr(diagnostic):
+            rows, _, _, _, _, _ = scrape.sweep_all_courses(None, page, delay=0, want_tests=False)
+        self.assertEqual([row['hwtid'] for row in rows], ['1'])
+        self.assertEqual(page.gotos, [direct, gateway, TRANSFER])
+        log = diagnostic.getvalue()
+        for label in ('计时｜课程 高数', '课程直达', '课程入口回退', '作业栏目链接',
+                      '作业列表导航', '作业列表解析', 'HTTP 200', 'DNS 20ms', '首字节 100ms'):
+            self.assertIn(label, log)
+        self.assertNotIn('fixture-secret', log)
+        self.assertNotIn('连接 -', log)
+
+    def test_course_timing_labels_configured_gateway_as_regular_route(self):
+        self.write_config({'scan': {'direct_course_entry': False}})
+        gateway = BASE + '/meol/lesson/enter_course.jsp?lid=123&t=hw'
+        page = PagedFakePage({gateway: {'text': '高数 课程作业'}}, gateway)
+        diagnostic = StringIO()
+        import run_history
+        with redirect_stderr(diagnostic), run_history.timed_operation('课程 高数'):
+            self.assertFalse(scrape.enter_course_page(page, '123', '高数', time.monotonic() + 20))
+        self.assertEqual(page.gotos, [gateway])
+        self.assertIn('课程常规入口', diagnostic.getvalue())
+        self.assertNotIn('回退', diagnostic.getvalue())
+
     def collect(self, routes, start=PAGE1, kind="homework"):
         page = PagedFakePage(routes, start)
         rows, status, why, landed = scrape._collect_list_pages(

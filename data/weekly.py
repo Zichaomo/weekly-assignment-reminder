@@ -50,17 +50,22 @@ def fetch(extra_args: list = None) -> dict:
     """
     cmd = [PY, str(ROOT / "scrape.py")] + list(extra_args or [])
     t0 = time.time()
-    out = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env={**UTF8_ENV, run_history.TASK_ENV: run_history.current_task.get()},
-        cwd=str(ROOT),
-        timeout=900,
-    )
+    try:
+        out = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env={**UTF8_ENV, run_history.TASK_ENV: run_history.active_task_id()},
+            cwd=str(ROOT),
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired as exc:
+        run_history.forward_timings(exc.stderr)
+        raise
     elapsed = time.time() - t0
+    run_history.forward_timings(out.stderr)
     if 'ERROR: 未登录或会话已过期' in (out.stderr or ''):
         raise AuthenticationRequired('北化在线登录状态已过期')
     try:
@@ -292,17 +297,20 @@ def ensure_login(*, check: bool = True, failed_state: str | None = None) -> bool
        不转人工，免得后台挂死）。实测本机 IP 不弹滑块，所以这一步通常能自愈；
     3. 仍失败 -> 返回 False，由调用方发告警让人工双击 login.bat。
     """
+    env = {**UTF8_ENV, run_history.TASK_ENV: run_history.active_task_id()}
     if check:
         failed_state = session_version(ROOT / 'storage_state.json')
         try:
             r = subprocess.run(
                 [PY, str(ROOT / "login.py"), "--check"],
                 capture_output=True, text=True, encoding="utf-8",
-                errors="replace", env=UTF8_ENV, cwd=str(ROOT), timeout=90,
+                errors="replace", env=env, cwd=str(ROOT), timeout=90,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            run_history.forward_timings(exc.stderr)
             print('登录状态检查超时，请运行 login.bat。', file=sys.stderr)
             return False
+        run_history.forward_timings(getattr(r, 'stderr', None))
         if "LOGGED_IN" in (r.stdout or ""):
             return True
 
@@ -314,11 +322,13 @@ def ensure_login(*, check: bool = True, failed_state: str | None = None) -> bool
         r2 = subprocess.run(
             command,
             capture_output=True, text=True, encoding="utf-8",
-            errors="replace", env=UTF8_ENV, cwd=str(ROOT), timeout=120,
+            errors="replace", env=env, cwd=str(ROOT), timeout=120,
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        run_history.forward_timings(exc.stderr)
         print('自动登录超时，请运行 login.bat。', file=sys.stderr)
         return False
+    run_history.forward_timings(getattr(r2, 'stderr', None))
     if r2.returncode == 0:
         print("自动登录成功，继续抓取。", file=sys.stderr)
         return True

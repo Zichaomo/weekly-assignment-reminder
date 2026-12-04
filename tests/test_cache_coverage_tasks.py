@@ -357,16 +357,21 @@ class AccountIsolationRegressionTests(IsolatedCase):
         ctx.close.assert_called_once()
 
     def test_content_entry_auth_failure_invalidates_scope(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
         from unittest.mock import MagicMock, patch
         import scrape
         items = self.seed_two_courses("content-before")
         key = items["1"]["item_key"]
         self.save_body(key)
         self.save_manual_view(key)
-        with patch.object(scrape, "page_is_login", return_value=True):
+        diagnostic = StringIO()
+        with patch.object(scrape, "page_is_login", return_value=True), redirect_stderr(diagnostic):
             result = scrape.get_hw_content(MagicMock(), "7001", False, lid="1")
         self.assertFalse(result["ok"])
         self.assertEqual(result["error_code"], "auth_required")
+        self.assertIn('计时｜作业正文', diagnostic.getvalue())
+        self.assertIn('正文课程入口', diagnostic.getvalue())
         self.assert_old_body_hidden(key)
         self.begin("content-after-one", ["1"])
         self.commit("content-after-one", 1)

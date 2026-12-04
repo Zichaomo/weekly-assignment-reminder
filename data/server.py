@@ -228,7 +228,8 @@ def run_task(op, params):
         command += ['--check'] if op == 'check-login' else ['--auto']
         try:
             result = subprocess.run(command, cwd=ROOT, capture_output=True,
-                                    env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+                                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8',
+                                         run_history.TASK_ENV: run_history.active_task_id()},
                                     timeout=90 if op == 'check-login' else 600,
                                     creationflags=0x08000000 if os.name == 'nt' else 0)
         except subprocess.TimeoutExpired:

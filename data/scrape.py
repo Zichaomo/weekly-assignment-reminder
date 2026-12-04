@@ -33,12 +33,14 @@ import re
 import sys
 import time
 import uuid
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, parse_qsl, urljoin, urlsplit
 
 import cache_store
 import content_pipeline
+import run_history
 from platform_auth import AUTH_REQUIRED, AuthenticationRequired
 from platform_lock import FetchLock, LockTimeout
 
@@ -456,6 +458,7 @@ def _collect_list_pages(page, kind: str, source: str, lid: str, deadline: float,
     total_pages = None
     current = source
     page_count = 0
+    subject = '作业' if kind == 'homework' else '测验'
 
     try:
         while True:
@@ -463,8 +466,7 @@ def _collect_list_pages(page, kind: str, source: str, lid: str, deadline: float,
             if page_count >= MAX_LIST_PAGES:
                 return [], "incomplete", f"列表超过最大翻页数 {MAX_LIST_PAGES}，拒绝部分结果", first_landed
             try:
-                page.goto(current, wait_until="domcontentloaded",
-                          timeout=_budget_ms(deadline))
+                run_history.navigate(page, current, f'{subject}列表导航', timeout=_budget_ms(deadline))
             except PlaywrightTimeoutError as exc:
                 if page_is_login(page):
                     return [], "auth", "列表页跳到了登录/认证页", first_landed
@@ -509,15 +511,15 @@ def _collect_list_pages(page, kind: str, source: str, lid: str, deadline: float,
                 if not scope_ok:
                     return [], "incomplete", scope_why, first_landed
 
-            try:
-                page_rows = parse_hw_table(page) if kind == "homework" else parse_test_table(page)
-            except Exception as exc:  # noqa: BLE001
-                return [], "incomplete", f"列表行解析失败：{exc}", first_landed
-            status, why = classify_list_page(page, kind, page_rows)
-            if status in ("auth", "invalid", "incomplete"):
-                return [], status, why, first_landed
-
-            evidence = _pagination_evidence(page)
+            with run_history.phase(f'{subject}列表解析'):
+                try:
+                    page_rows = parse_hw_table(page) if kind == "homework" else parse_test_table(page)
+                except Exception as exc:  # noqa: BLE001
+                    return [], "incomplete", f"列表行解析失败：{exc}", first_landed
+                status, why = classify_list_page(page, kind, page_rows)
+                if status in ("auth", "invalid", "incomplete"):
+                    return [], status, why, first_landed
+                evidence = _pagination_evidence(page)
             page_count += 1
             _ensure_budget(deadline, f"{kind} 列表第 {page_count} 页解析")
             if debug:
@@ -613,12 +615,11 @@ def enter_course_page(page, lid: str, name: str, deadline: float) -> bool:
     caller's deadline and subsequent course validation.
     """
     settings = cache_store.cache_settings()
-    if (settings.get('direct_course_entry', True) and name
-            and re.fullmatch(r'\d+', str(lid))):
+    use_direct = settings.get('direct_course_entry', True) and name and re.fullmatch(r'\d+', str(lid))
+    if use_direct:
         target = f'{BASE}/meol/jpk/course/layout/newpage/index.jsp?courseId={lid}'
         try:
-            page.goto(target, wait_until='domcontentloaded',
-                      timeout=_budget_ms(deadline, cap_ms=10000))
+            run_history.navigate(page, target, '课程直达', timeout=_budget_ms(deadline, cap_ms=10000))
             if page_is_login(page):
                 raise AuthenticationRequired('认证上下文失效：课程直达入口跳到了登录页')
             landed = urlsplit(page.url)
@@ -635,10 +636,11 @@ def enter_course_page(page, lid: str, name: str, deadline: float) -> bool:
             if page_is_login(page):
                 raise AuthenticationRequired('认证上下文失效：课程直达入口跳到了登录页') from exc
         _ensure_budget(deadline, '回退课程入口')
+    entry_phase = '课程入口回退' if use_direct else '课程常规入口'
     for attempt in range(2):
         try:
-            page.goto(f'{BASE}/meol/lesson/enter_course.jsp?lid={lid}&t=hw',
-                      wait_until='domcontentloaded', timeout=_budget_ms(deadline))
+            run_history.navigate(page, f'{BASE}/meol/lesson/enter_course.jsp?lid={lid}&t=hw',
+                                 entry_phase, timeout=_budget_ms(deadline))
             return False
         except PlaywrightTimeoutError:
             if page_is_login(page):
@@ -666,19 +668,23 @@ def fetch_course_both(ctx, page, lid: str, name: str, debug: bool = False,
     def read_course_entries():
         _ensure_budget(deadline, "进入课程页")
         enter_course_page(page, lid, name, deadline)
-        if page_is_login(page):
-            raise AuthenticationRequired("认证上下文失效：课程入口跳到了登录页")
-        if not wait_text(page, "课程作业", timeout=min(12.0, max(0.1, deadline - time.monotonic()))):
-            raise RuntimeError("课程页未出现「课程作业」入口")
-        ok, why = validate_course_context(page, lid, name)
-        if not ok:
-            raise RuntimeError(why)
+        with run_history.phase('课程入口校验'):
+            if page_is_login(page):
+                raise AuthenticationRequired("认证上下文失效：课程入口跳到了登录页")
+            if not wait_text(page, "课程作业", timeout=min(12.0, max(0.1, deadline - time.monotonic()))):
+                raise RuntimeError("课程页未出现「课程作业」入口")
+            ok, why = validate_course_context(page, lid, name)
+            if not ok:
+                raise RuntimeError(why)
         _ensure_budget(deadline, "获取栏目入口")
-        return {
-            "homework": (get_column_href(page, "课程作业", timeout=min(10.0, max(0.1, deadline - time.monotonic())))
-                         if want_homework else None),
-            "test": (get_column_href(page, "在线测试", retries=2) if want_tests else None),
-        }
+        hw_href = test_href = None
+        if want_homework:
+            with run_history.phase('作业栏目链接'):
+                hw_href = get_column_href(page, "课程作业", timeout=min(10.0, max(0.1, deadline - time.monotonic())))
+        if want_tests:
+            with run_history.phase('测验栏目链接'):
+                test_href = get_column_href(page, "在线测试", retries=2)
+        return {"homework": hw_href, "test": test_href}
 
     entries = read_course_entries()
     if want_homework and not entries["homework"]:
@@ -1075,9 +1081,10 @@ def sweep_all_courses(ctx, page, debug=False, delay=None, skip_lids=None,
             test_notes["auto_skipped"].append(name)
         try:
             print(f"  正在扫描 {name}…", file=sys.stderr)
-            rows, trows, notes, statuses = fetch_course_both(
-                ctx, page, lid, name, debug, want_homework=True,
-                want_tests=want_t, return_status=True)
+            with run_history.timed_operation(f'课程 {name}'):
+                rows, trows, notes, statuses = fetch_course_both(
+                    ctx, page, lid, name, debug, want_homework=True,
+                    want_tests=want_t, return_status=True)
             if statuses.get('tests') == 'auth':
                 raise AuthenticationRequired('认证上下文失效：测试栏目返回登录页')
             if "no-test-link" in notes:
@@ -1309,6 +1316,16 @@ def _body_text(page) -> str:
         return ""
 
 
+def _visible_password_input(page) -> bool:
+    try:
+        return bool(page.eval_on_selector(
+            "input[type='password']",
+            "el => !!(el.getClientRects().length && "
+            "getComputedStyle(el).visibility !== 'hidden' && !el.disabled)"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def page_is_login(page) -> bool:
     try:
         parts = urlsplit(str(getattr(page, "url", "") or ""))
@@ -1320,14 +1337,8 @@ def page_is_login(page) -> bool:
     if (path.endswith(("/login", "/login.jsp")) or "sso_login" in path
             or "experimental-auth-endpoint" in path):
         return True
-    try:
-        if page.eval_on_selector(
-                "input[type='password']",
-                "el => !!(el.getClientRects().length && "
-                "getComputedStyle(el).visibility !== 'hidden' && !el.disabled)"):
-            return True
-    except Exception:  # noqa: BLE001
-        pass
+    if _visible_password_input(page):
+        return True
     text = _body_text(page)
     # THEOL's authenticated personal page retains a login/switch-account link.
     # Only its two specific account statistics override that incidental text;
@@ -1603,6 +1614,25 @@ def wait_text(page, keyword: str, timeout: float = 30) -> bool:
         time.sleep(min(0.12, max(0.02, deadline - time.monotonic())))
 
 
+def _school_login_form_visible(page) -> bool:
+    try:
+        url = urlsplit(page.url or '')
+        if url.scheme != 'https' or url.port not in (None, 443):
+            return False
+        if url.hostname not in ('sidportal.buct.edu.cn', 'portal.buct.edu.cn', 'course.buct.edu.cn'):
+            return False
+    except ValueError:
+        return False
+    # A blank SSO redirect or portal shell may still become authenticated.
+    if not url.path.lower().rstrip('/').endswith(('/login', '/login.jsp')):
+        return False
+    if _visible_password_input(page):
+        return True
+    text = _body_text(page)
+    return '用户名密码' in text and any(label in text for label in (
+        '企业微信扫码', '忘记/修改密码', '统一身份认证登录'))
+
+
 def wait_authenticated(page, ctx, timeout: float = 12) -> bool:
     """Wait for positive evidence in the *page*, never for cookies alone."""
     deadline = time.monotonic() + max(0.0, float(timeout))
@@ -1610,6 +1640,9 @@ def wait_authenticated(page, ctx, timeout: float = 12) -> bool:
         try:
             if page_authenticated(page):
                 return True
+            if _school_login_form_visible(page):
+                print('会话检查：学校登录表单已显示，提前结束认证等待。', file=sys.stderr)
+                return False
         except Exception:  # noqa: BLE001
             pass
         if time.monotonic() >= deadline:
@@ -1720,7 +1753,7 @@ def resolve_platform_identity(page) -> str | None:
         if not allowed(target):
             return None
         profile = page.context.new_page()
-        profile.goto(target, wait_until='domcontentloaded', timeout=12000)
+        run_history.navigate(profile, target, '个人资料导航', timeout=12000)
         if not allowed(profile.url) or page_is_login(profile):
             return None
         pairs = profile.eval_on_selector_all('tr', """rows => rows.flatMap(r => {
@@ -1817,26 +1850,30 @@ def parse_hw_table(page):
 def fetch_course(ctx, page, lid: str, debug: bool):
     """进入课程 -> 作业 -> 解析。"""
     # 窗口名必须唯一：同名会被浏览器复用，不再触发新 page 事件
-    with ctx.expect_page(timeout=30000) as newp:
+    with run_history.phase('打开课程弹窗'), ctx.expect_page(timeout=30000) as newp:
         page.evaluate(
             f"window.open('./lesson/enter_course.jsp?lid={lid}&t=hw','course_win_{lid}')")
     child = newp.value
     try:
-        ready = wait_text(child, "课程作业", timeout=30)
+        with run_history.phase('课程入口校验'):
+            ready = wait_text(child, "课程作业", timeout=30)
         if page_is_login(child):
             raise AuthenticationRequired('认证上下文失效：课程入口跳到了登录页')
         if not ready:
             return []
-        href = get_hw_href(child)
+        with run_history.phase('作业栏目链接'):
+            href = get_hw_href(child)
         if not href:
             return []
-        child.goto(href, wait_until="domcontentloaded", timeout=60000)
-        wait_text(child, "截止时间", timeout=20)
+        run_history.navigate(child, href, '作业列表导航', timeout=60000)
+        with run_history.phase('作业列表就绪'):
+            wait_text(child, "截止时间", timeout=20)
         if page_is_login(child):
             raise AuthenticationRequired('认证上下文失效：作业列表返回登录页')
         time.sleep(1.5)
         dump(child, f"hw_{lid}", debug)
-        return parse_hw_table(child)
+        with run_history.phase('作业列表解析'):
+            return parse_hw_table(child)
     finally:
         try:
             child.close()
@@ -1862,55 +1899,57 @@ def get_hw_content(ctx, hwtid: str, debug: bool = False,
                 "error": "缺少所属课程 lid，不能在明确课程上下文中读取正文"}
     url = BASE + f"/meol/common/hw/student/hwtask.view.jsp?hwtid={hwtid}"
     course_url = f"{BASE}/meol/lesson/enter_course.jsp?lid={lid}&t=hw"
-    page = ctx.new_page()
-    try:
-        course_deadline = time.monotonic() + max(
-            5.0, float(cache_store.cache_settings()["course_timeout_sec"]))
-        page.goto(course_url, wait_until="domcontentloaded", timeout=_budget_ms(course_deadline))
-        if page_is_login(page):
-            cache_store.invalidate_scope_scans("认证上下文失效：正文课程入口返回登录页", status='auth_failed')
-            return {"ok": False, "hwtid": hwtid, "error_code": AUTH_REQUIRED,
-                    "error": "认证上下文失效：进入所属课程时跳到了登录页", "url": course_url}
-        if not wait_text(page, "课程作业",
-                         timeout=min(12.0, max(0.1, course_deadline - time.monotonic()))):
-            return {"ok": False, "hwtid": hwtid,
-                    "error": "进入所属课程失败：课程页未就绪", "url": course_url}
-        valid, why = validate_course_context(page, str(lid), course_name)
-        if not valid:
-            return {"ok": False, "hwtid": hwtid,
-                    "error": f"进入所属课程失败：{why}", "url": course_url}
+    with run_history.timed_operation(f'作业正文 {course_name}'.strip()):
+        with run_history.phase('打开正文标签页'):
+            page = ctx.new_page()
         try:
-            bind_page_identity(page)
-        except cache_store.AccountIdentityConflict as exc:
-            cache_store.invalidate_scope_scans(str(exc))
-            return {"ok": False, "hwtid": hwtid, "error": str(exc), "url": course_url}
-        _ensure_budget(course_deadline, "进入正文所属课程")
-        page.goto(url, wait_until="domcontentloaded", timeout=_budget_ms(course_deadline))
-        dump(page, f"content_{hwtid}", debug)
-        inner = None
-        deadline = time.monotonic() + 6.0
-        while True:
+            course_deadline = time.monotonic() + max(
+                5.0, float(cache_store.cache_settings()["course_timeout_sec"]))
+            run_history.navigate(page, course_url, '正文课程入口', timeout=_budget_ms(course_deadline))
             if page_is_login(page):
-                cache_store.invalidate_scope_scans("认证上下文失效：正文页返回登录页", status='auth_failed')
+                cache_store.invalidate_scope_scans("认证上下文失效：正文课程入口返回登录页", status='auth_failed')
                 return {"ok": False, "hwtid": hwtid, "error_code": AUTH_REQUIRED,
-                        "error": "认证上下文失效：作业正文页跳到了登录页", "url": url}
-            src = page.content()
-            inner = content_pipeline.extract_hidden_content(src)
-            if inner is not None or time.monotonic() >= deadline:
-                break
-            time.sleep(0.2)
-        if inner is None:
-            return {"ok": False, "hwtid": hwtid,
-                    "error": "未找到作业正文（页面结构可能变化，或会话已失效需重新登录）", "url": url}
-        return {
-            "ok": True, "hwtid": hwtid, "url": url,
-            "content_html": inner, "content_text": html_to_text(inner),
-        }
-    finally:
-        try:
-            page.close()
-        except Exception:  # noqa: BLE001
-            pass
+                        "error": "认证上下文失效：进入所属课程时跳到了登录页", "url": course_url}
+            with run_history.phase('正文课程校验'):
+                if not wait_text(page, "课程作业",
+                                 timeout=min(12.0, max(0.1, course_deadline - time.monotonic()))):
+                    return {"ok": False, "hwtid": hwtid,
+                            "error": "进入所属课程失败：课程页未就绪", "url": course_url}
+                valid, why = validate_course_context(page, str(lid), course_name)
+                if not valid:
+                    return {"ok": False, "hwtid": hwtid,
+                            "error": f"进入所属课程失败：{why}", "url": course_url}
+                try:
+                    bind_page_identity(page)
+                except cache_store.AccountIdentityConflict as exc:
+                    cache_store.invalidate_scope_scans(str(exc))
+                    return {"ok": False, "hwtid": hwtid, "error": str(exc), "url": course_url}
+            _ensure_budget(course_deadline, "进入正文所属课程")
+            run_history.navigate(page, url, '正文详情导航', timeout=_budget_ms(course_deadline))
+            dump(page, f"content_{hwtid}", debug)
+            with run_history.phase('正文DOM提取'):
+                deadline = time.monotonic() + 6.0
+                while True:
+                    if page_is_login(page):
+                        cache_store.invalidate_scope_scans("认证上下文失效：正文页返回登录页", status='auth_failed')
+                        return {"ok": False, "hwtid": hwtid, "error_code": AUTH_REQUIRED,
+                                "error": "认证上下文失效：作业正文页跳到了登录页", "url": url}
+                    src = page.content()
+                    inner = content_pipeline.extract_hidden_content(src)
+                    if inner is not None or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.2)
+                if inner is None:
+                    return {"ok": False, "hwtid": hwtid,
+                            "error": "未找到作业正文（页面结构可能变化，或会话已失效需重新登录）", "url": url}
+                return {"ok": True, "hwtid": hwtid, "url": url,
+                        "content_html": inner, "content_text": html_to_text(inner)}
+        finally:
+            try:
+                with run_history.phase('关闭正文标签页'):
+                    page.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def fetch_content_for_item(ctx, item: dict, *, force: bool = False,
@@ -1925,38 +1964,41 @@ def fetch_content_for_item(ctx, item: dict, *, force: bool = False,
     hwtid = str(item.get("hwtid") or "")
     if not hwtid:
         return {"ok": False, "error": "该条没有 hwtid"}
-    try:
-        raw = get_hw_content(ctx, hwtid, debug,
-                             lid=str(item.get("lid") or ""),
-                             course_name=str(item.get("course") or ""))
-        if raw.get('error_code') == AUTH_REQUIRED:
-            return {"ok": False, "item_key": item_key,
-                    "error": raw['error'], "error_code": AUTH_REQUIRED}
-        if not raw.get("ok"):
+    with run_history.timed_operation(f"作业正文 {item.get('course') or ''}".strip()):
+        try:
+            raw = get_hw_content(ctx, hwtid, debug,
+                                 lid=str(item.get("lid") or ""),
+                                 course_name=str(item.get("course") or ""))
+            if raw.get('error_code') == AUTH_REQUIRED:
+                return {"ok": False, "item_key": item_key,
+                        "error": raw['error'], "error_code": AUTH_REQUIRED}
+            if not raw.get("ok"):
+                cache_store.record_content_error(
+                    item_key, raw.get("error") or "正文获取失败",
+                    source_url=raw.get("url"), scope=item.get("account_scope"),
+                    expected_identity_generation=item.get("identity_generation"))
+                return {"ok": False, "item_key": item_key,
+                        "error": raw.get("error") or "正文获取失败"}
+            base_url = raw.get("url") or item.get("content_url") or BASE
+            with run_history.phase('正文解析与图片处理'):
+                result = content_pipeline.ingest_html(
+                    raw.get("content_html") or "", base_url,
+                    session=content_pipeline.PlaywrightAssetSession(ctx))
+            with run_history.phase('正文结果入库'):
+                saved = cache_store.save_content(
+                    item_key, result, scope=item.get("account_scope"),
+                    expected_identity_generation=item.get("identity_generation"))
+            return {"ok": True, "item_key": item_key,
+                    "source_version": saved.get("source_version"),
+                    "blocks": len(result.get("blocks") or []),
+                    "assets": len(result.get("assets") or [])}
+        except Exception as exc:  # noqa: BLE001
             cache_store.record_content_error(
-                item_key, raw.get("error") or "正文获取失败",
-                source_url=raw.get("url"), scope=item.get("account_scope"),
+                item_key, f"{type(exc).__name__}: {exc}",
+                source_url=item.get("content_url"), scope=item.get("account_scope"),
                 expected_identity_generation=item.get("identity_generation"))
             return {"ok": False, "item_key": item_key,
-                    "error": raw.get("error") or "正文获取失败"}
-        base_url = raw.get("url") or item.get("content_url") or BASE
-        result = content_pipeline.ingest_html(
-            raw.get("content_html") or "", base_url,
-            session=content_pipeline.PlaywrightAssetSession(ctx))
-        saved = cache_store.save_content(
-            item_key, result, scope=item.get("account_scope"),
-            expected_identity_generation=item.get("identity_generation"))
-        return {"ok": True, "item_key": item_key,
-                "source_version": saved.get("source_version"),
-                "blocks": len(result.get("blocks") or []),
-                "assets": len(result.get("assets") or [])}
-    except Exception as exc:  # noqa: BLE001
-        cache_store.record_content_error(
-            item_key, f"{type(exc).__name__}: {exc}",
-            source_url=item.get("content_url"), scope=item.get("account_scope"),
-            expected_identity_generation=item.get("identity_generation"))
-        return {"ok": False, "item_key": item_key,
-                "error": f"{type(exc).__name__}: {exc}"}
+                    "error": f"{type(exc).__name__}: {exc}"}
 
 
 def populate_content_after_scan(ctx, *, limit: int | None = None,
@@ -2533,7 +2575,9 @@ def main():
 
     # 整个抓取过程持锁；超时直接失败，绝不无锁继续。
     try:
-        with FetchLock(wait_sec=LOCK_WAIT_SEC):
+        with ExitStack() as resources:
+            with run_history.timed_operation('检索平台锁'), run_history.phase('等待平台锁'):
+                resources.enter_context(FetchLock(wait_sec=LOCK_WAIT_SEC))
             return _run_scan(args)
     except LockTimeout as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -2559,44 +2603,50 @@ def _run_scan(args):
     run_scan_id = str(args.scan_id or uuid.uuid4().hex[:12])
     cache_store.migrate_identity_state(cache_store.account_scope())
 
-    with sync_playwright() as p:
-        ctx = make_context(p, headless=True)
-        page = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
-        _t = time.time()
-        page.goto(SSO_LOGIN, wait_until="domcontentloaded", timeout=60000)
-        dump(page, "home", args.debug)
+    with ExitStack() as browser:
+        with run_history.timed_operation('检索会话'):
+            with run_history.phase('启动 Edge'):
+                p = browser.enter_context(sync_playwright())
+                ctx = make_context(p, headless=True)
+                page = ctx.pages[0] if getattr(ctx, "pages", None) else ctx.new_page()
+            _t = time.time()
+            run_history.navigate(page, SSO_LOGIN, '打开认证入口', timeout=60000)
+            dump(page, "home", args.debug)
 
-        if not wait_authenticated(page, ctx, timeout=12):
-            cache_store.invalidate_scope_scans("认证失败：列表扫描登录态失效", status='auth_failed')
-            try:
-                index_now = load_course_index()
-                expected_now = [lid for lid in index_now if lid not in blacklisted_lids()]
-                cache_store.begin_scan(
-                    run_scan_id, mode=("deadline-only" if args.deadline_only else "pool"),
-                    expected_lids=expected_now, requested_lids=expected_now,
-                    tests_requested=resolve_want_tests(args.with_tests, args.deadline_only),
-                    course_index_version=cache_store.version_hash(index_now),
-                    scope=cache_store.account_scope())
-                cache_store.update_scan(
-                    run_scan_id, status="error", finished_at=time.time(),
-                    error="authentication failed before list scan")
-            except Exception as cache_exc:  # noqa: BLE001
-                print(f"写入认证失败扫描记录失败：{cache_exc}", file=sys.stderr)
-            return _report_scan_auth_failure(ctx, run_scan_id)
-        try:
-            marker = resolve_platform_identity(page)
-            if marker:
-                cache_store.bind_identity(marker, scope=cache_store.account_scope())
-            else:
-                print("提示：未能从页面取得非凭据账号身份标记；默认范围将只允许离线查看，"
-                      "正式发布保持阻断。", file=sys.stderr)
-        except cache_store.AccountIdentityConflict as exc:
-            cache_store.invalidate_scope_scans(str(exc))
-            print(f"ERROR: {exc}", file=sys.stderr)
-            print(json.dumps({"ok": False, "homeworks": [], "error": str(exc)},
-                             ensure_ascii=False))
-            return 1
-        T["login"] = time.time() - _t
+            with run_history.phase('验证北化在线会话'):
+                authenticated = wait_authenticated(page, ctx, timeout=12)
+            if not authenticated:
+                cache_store.invalidate_scope_scans("认证失败：列表扫描登录态失效", status='auth_failed')
+                try:
+                    index_now = load_course_index()
+                    expected_now = [lid for lid in index_now if lid not in blacklisted_lids()]
+                    cache_store.begin_scan(
+                        run_scan_id, mode=("deadline-only" if args.deadline_only else "pool"),
+                        expected_lids=expected_now, requested_lids=expected_now,
+                        tests_requested=resolve_want_tests(args.with_tests, args.deadline_only),
+                        course_index_version=cache_store.version_hash(index_now),
+                        scope=cache_store.account_scope())
+                    cache_store.update_scan(
+                        run_scan_id, status="error", finished_at=time.time(),
+                        error="authentication failed before list scan")
+                except Exception as cache_exc:  # noqa: BLE001
+                    print(f"写入认证失败扫描记录失败：{cache_exc}", file=sys.stderr)
+                return _report_scan_auth_failure(ctx, run_scan_id)
+            with run_history.phase('核对平台账号'):
+                try:
+                    marker = resolve_platform_identity(page)
+                    if marker:
+                        cache_store.bind_identity(marker, scope=cache_store.account_scope())
+                    else:
+                        print("提示：未能从页面取得非凭据账号身份标记；默认范围将只允许离线查看，"
+                              "正式发布保持阻断。", file=sys.stderr)
+                except cache_store.AccountIdentityConflict as exc:
+                    cache_store.invalidate_scope_scans(str(exc))
+                    print(f"ERROR: {exc}", file=sys.stderr)
+                    print(json.dumps({"ok": False, "homeworks": [], "error": str(exc)},
+                                     ensure_ascii=False))
+                    return 1
+            T["login"] = time.time() - _t
         print("已登录", file=sys.stderr)
 
         # --- 只刷新课程索引 ---
@@ -2772,7 +2822,8 @@ def _run_scan(args):
             per_course = []
             for c in courses:
                 try:
-                    rows = fetch_course(ctx, page, c["lid"], args.debug)
+                    with run_history.timed_operation(f"课程 {c['course']}"):
+                        rows = fetch_course(ctx, page, c["lid"], args.debug)
                     for r in rows:
                         r["course"] = c["course"]
                         r["lid"] = c["lid"]
@@ -2965,15 +3016,4 @@ def _run_scan(args):
 
 
 if __name__ == "__main__":
-    import run_history
-    task_id = os.environ.get(run_history.TASK_ENV)
-    if task_id:
-        from contextlib import redirect_stderr
-        stream = run_history.TaskStream(sys.stderr, task_id)
-        try:
-            with redirect_stderr(stream):
-                sys.exit(main())
-        finally:
-            stream.flush()
-    else:
-        sys.exit(main())
+    sys.exit(run_history.run_cli(main))
