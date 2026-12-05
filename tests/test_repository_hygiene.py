@@ -8,6 +8,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class RepositoryHygieneTests(unittest.TestCase):
+    def test_retired_entry_points_are_removed(self):
+        for path in ('console-legacy.bat', 'data/console.ps1', 'data/console.html',
+                     'data/fetch_log_show.py', 'data/fix_integrity.py'):
+            with self.subTest(path=path):
+                self.assertFalse((ROOT / path).exists())
+
     def test_runtime_credentials_and_diagnostic_files_are_ignored(self):
         paths = ['debug.log', 'data/config.json', 'data/storage_state.json',
                  'data/settings-fixture.tmp', 'data/browser-profile/Local State',

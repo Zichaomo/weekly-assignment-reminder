@@ -61,13 +61,18 @@ class SystemStatus(IsolatedCase):
 
     def test_version_compares_content_and_includes_ui(self):
         (self.root/'one.py').write_text('a=1')
-        (self.root/'console.html').write_text('html')
+        ui = self.root / 'ui'
+        ui.mkdir()
+        (ui / 'index.html').write_text('<html></html>')
         a=runtime.disk_version(self.root)
         (self.root/'one.py').write_text('a=2')
         self.assertNotEqual(a,runtime.disk_version(self.root))
         b=runtime.disk_version(self.root)
         (self.root/'panel.js').write_text('new ui')
         self.assertNotEqual(b,runtime.disk_version(self.root))
+        c=runtime.disk_version(self.root)
+        (ui / 'index.html').write_text('<html><title>New UI</title></html>')
+        self.assertNotEqual(c,runtime.disk_version(self.root))
 
     def post(self, version='v', pid=1):
         h=object.__new__(server.Handler)

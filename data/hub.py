@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-统一控制台后端：给 PowerShell 图形界面（console.ps1）提供数据（列表）与动作（发布）。
+统一控制台后端，提供列表、发布、正文和课程管理操作。
 
 复用 weekly.py 的抓取 / 合并 / 筛选 / 排版逻辑，以及 notify.py 的推送逻辑，
 避免在界面里重复实现同一套规则。
@@ -953,7 +953,7 @@ def main():
     p_list.add_argument("--sweep", action="store_true",
                         help="配合 --pool 使用：在全量里再算一遍首页漏报的课")
     p_list.add_argument("--no-tests", action="store_true",
-                        help="不抓在线测试（省一半时间）；透传给 scrape.py，旧 console.ps1 就在传这个参数")
+                        help="不抓在线测试，交由 scrape.py 执行")
     p_list.add_argument("--lids", nargs="+", metavar="LID",
                         help="只刷新指定课程（单课/失败课重试）")
 

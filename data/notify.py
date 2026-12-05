@@ -483,7 +483,7 @@ def send_wecom(text: str, cfg: dict, *, image_bytes=None, markdown=False) -> boo
     except Exception as e:  # noqa: BLE001
         return _wecom_failure(cfg, f'企业微信请求失败 {type(e).__name__} {e}')
     if res.get("errcode") == 0:
-        # 成功提示一律走 stderr：stdout 要保持纯 JSON，避免调用方（console.ps1）解析失败
+        # 成功提示一律走 stderr，供调用方从 stdout 读取纯 JSON。
         print("企业微信机器人发送成功。", file=sys.stderr)
         return True
     return _wecom_failure(cfg, f"企业微信返回错误 {res.get('errcode')} {res.get('errmsg', '')}")

@@ -51,6 +51,7 @@ def main():
     import content_pipeline
     import hub
     import manual
+    import run_history
     import scrape
     import server
     import weekly
@@ -236,6 +237,18 @@ def main():
         ]:
             cache_store.register_task(task_id, scope+'|fetch|'+task_id, 'fetch', {})
             cache_store.update_task(task_id, status, scan_id=scan_id)
+        auth_error = '认证失败：列表扫描登录态失效'
+        cache_store.update_scan('fixture-full-scan', status='auth_failed', error=auth_error)
+        cache_store.update_task('fixture-old-full', 'done', result_summary={'platform_count': 137})
+        for event in ('登录状态已过期，正在自动续登', '自动续登成功，正在重新检索课程', '执行完成'):
+            run_history.emit(event, 'fixture-old-full')
+
+        cache_store.begin_scan('fixture-auth-scan', mode='fixture', expected_lids=history_lids,
+                               tests_requested=True, course_index_version='fixture')
+        cache_store.update_scan('fixture-auth-scan', status='auth_failed', finished_at=time.time(),
+                                error=auth_error)
+        cache_store.register_task('fixture-auth-failed', scope+'|fetch|auth-failed', 'fetch', {})
+        cache_store.update_task('fixture-auth-failed', 'error', scan_id='fixture-auth-scan')
         cache_store.register_task('fixture-history', scope+'|fetch|history', 'fetch', {})
         cache_store.update_task('fixture-history', 'error', result_summary={'error':'历史课程加载超时'})
         cache_store.register_task('fixture-live', scope+'|content|live', 'content', {})

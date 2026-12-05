@@ -129,12 +129,20 @@ class ServerApiTests(IsolatedCase):
 
     def test_connected_entry_and_local_resources_and_traversal(self):
         for path, content in [('/',b'/ui/'),('/ui/js/icons.js',b'renderLocalIcons'),
-                              ('/ui/css/connected.css',b'100dvh'),('/legacy',b'tbody')]:
+                              ('/ui/css/connected.css',b'100dvh'),
+                              ('/system_panel.js',b'schedule'),('/course_rules.js',b'course-rules')]:
             with urlopen(self.base+path,timeout=5) as response:
                 self.assertEqual(response.status,200)
                 self.assertIn(content,response.read())
         status,_=self.get('/ui/%2e%2e/course_rules.js')
         self.assertEqual(status,404)
+
+    def test_retired_console_entry_points_return_not_found(self):
+        for path in ('/legacy', '/console.html'):
+            with self.subTest(path=path):
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen(self.base + path, timeout=5).close()
+                self.assertEqual(failure.exception.code, 404)
 
     def test_preview_finishes_while_platform_executor_is_occupied(self):
         release = threading.Event()

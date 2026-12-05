@@ -10,12 +10,11 @@
   fetch_log.jsonl  这次抓了什么（什么时候、多少条、多久、失败几门、是否复用缓存）
   push_log.jsonl   这次发了什么（发到哪、成功与否、内容哈希）
 
-查看方式：python fetch_log_show.py [条数]
 
 设计要点：
   · 只追加，一行一条 JSON；写入失败不影响主流程（仅告警）
   · 只记排查所需的最小集，不落大 payload（避免文件膨胀）
-  · 本文件是【模块】，供 hub.py / weekly.py 调用；查看用 fetch_log_show.py
+  · 本模块供 hub.py / weekly.py 调用，也提供 recent() 读取最近记录。
 """
 import json
 import os

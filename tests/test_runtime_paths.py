@@ -26,9 +26,6 @@ class RuntimePathTests(unittest.TestCase):
                 source = (ROOT / name).read_text(encoding='utf-8')
                 self.assertIn('launch_with_python.ps1', source, name)
                 self.assertFalse('.work' + 'buddy' in source.lower(), name)
-        source = (DATA / 'console.ps1').read_text(encoding='utf-8')
-        self.assertTrue('$env:LOCALAPPDATA' in source)
-        self.assertTrue('Programs\\Python\\Python314\\python.exe' in source)
 
     def test_cli_schedule_registration_keeps_current_interpreter(self):
         current = str(ROOT / 'test python' / 'python.exe')
@@ -92,7 +89,7 @@ class RuntimePathTests(unittest.TestCase):
         self.assertEqual(set(result.stdout.strip('\0').split('\0')), set(paths))
 
     def test_browser_tests_use_shared_runtime_and_installed_playwright(self):
-        for name in ('browser_smoke.js', 'browser_v0.js', 'browser_v0_acceptance.js',
+        for name in ('browser_v0.js', 'browser_v0_acceptance.js',
                      'browser_deadline.js', 'browser_run_history.js'):
             with self.subTest(name=name):
                 source = (ROOT / 'tests' / name).read_text(encoding='utf-8')

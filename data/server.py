@@ -3,7 +3,7 @@
 本地 Web 控制台后端（data/server.py）
 
 只做 I/O 接缝：
-  - 静态托管 console.html 与字体文件
+  - 静态托管控制台页面与本地资源
   - 把 hub.py / manual.py 的既有函数包成 HTTP JSON API
   - 长任务（检索/发布/取正文/刷新课程表）放后台线程，前端轮询进度
   - 列表与正文以 SQLite 缓存为主路径；冷打开不访问学校平台
@@ -65,55 +65,6 @@ _LAST_HEARTBEAT = [0.0]   # 页面最后一次心跳时间（列表以便闭包�
 HEARTBEAT_GAP = 30.0      # 超过这么久没有心跳 = 页面已关
 STARTUP_GRACE = 180.0     # 页面从未连上时的宽限期（避免刚启动就误判）
 TASKS_LOCK = threading.Lock()
-
-# ---------------------------------------------------------------- 字体
-# 界面字体来自本机字体包，best-effort：找不到就由前端 CSS 回退系统字体。
-def _font_dirs():
-    """可能存放字体包的目录（不写死用户名/盘符，换机器也不会崩）。"""
-    dirs = [
-        Path.home() / "dsh-raw-html-v2" / "assets" / "fonts",
-        Path.home() / "字体",
-        Path.home() / "Downloads" / "字体",
-    ]
-    for drive in ("C:", "D:", "E:"):
-        d = Path(drive + "/")
-        if d.exists():
-            dirs += [d / "字体", d / "字体" / "阿里巴巴普惠体",
-                     d / "Windows" / "Fonts"]
-    return [d for d in dirs if d.exists()]
-
-
-def _font_candidates(filename, *fallback_names):
-    """在可能目录里找字体文件；找不到返回空列表（前端会回退系统字体）。"""
-    names = (filename,) + tuple(fallback_names)
-    out = []
-    for d in _font_dirs():
-        for n in names:
-            p = d / n
-            if p.exists():
-                out.append(p)
-    return out
-
-
-FONT_CANDIDATES = {
-    # 界面字体来自本机字体包，best-effort：找不到就由前端 CSS 回退系统字体
-    "yuwei.woff2": _font_candidates("Lanxi-鱼尾行书.woff2"),
-    "puhui-regular.ttf": _font_candidates("AlibabaPuHuiTi-2-55-Regular.ttf",
-                                          "AlibabaPuHuiTi-3-55-Regular.ttf"),
-    "puhui-medium.ttf": _font_candidates("AlibabaPuHuiTi-2-65-Medium.ttf",
-                                         "AlibabaPuHuiTi-3-65-Medium.ttf"),
-    "puhui-bold.ttf": _font_candidates("AlibabaPuHuiTi-2-85-Bold.ttf",
-                                       "AlibabaPuHuiTi-3-85-Bold.ttf"),
-}
-FONT_MIME = {".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf"}
-
-
-def find_font(key):
-    for p in FONT_CANDIDATES.get(key, []):
-        if p.exists():
-            return p
-    return None
-
 
 # ---------------------------------------------------------------- 工具
 def capture_json(fn, *args, **kwargs):
@@ -551,14 +502,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {'ok': False, 'error': '请从本机控制台访问设置'})
             return self._send(200, {'ok': True, **settings_reads[path]()})
 
-        if path in ("/", "/console.html"):
-            if not PAGE_FILE.exists():
-                return self._send(404, {"ok": False, "error": "console.html 不存在"})
+        if path == "/":
+            if not PAGE_FILE.is_file():
+                return self._send(404, {"ok": False, "error": "控制台首页不存在"})
             return self._send(200, None, "text/html; charset=utf-8",
                               raw=PAGE_FILE.read_bytes())
 
-        if path == '/legacy':
-            return self._send(200, None, 'text/html; charset=utf-8', raw=(ROOT/'console.html').read_bytes())
         if path.startswith('/ui/'):
             relative = unquote(path[len('/ui/'):])
             fp = (ROOT / 'ui' / relative).resolve()
@@ -570,14 +519,6 @@ class Handler(BaseHTTPRequestHandler):
                     '.css':'text/css; charset=utf-8'}.get(fp.suffix)
             if not mime or not fp.is_file():
                 return self._send(404, {'ok':False,'error':'not found'})
-            return self._send(200, None, mime, raw=fp.read_bytes())
-
-        if path.startswith("/fonts/"):
-            key = path.rsplit("/", 1)[-1]
-            fp = find_font(key)
-            if not fp:
-                return self._send(404, {"ok": False, "error": "font not found"})
-            mime = FONT_MIME.get(fp.suffix.lower(), "application/octet-stream")
             return self._send(200, None, mime, raw=fp.read_bytes())
 
         if path == "/api/heartbeat":
@@ -961,7 +902,7 @@ def _watch_browser(pid: int, interval: float = 3.0):
       我们启动的进程随即退出 —— 只看进程号会导致服务刚起就自杀，
       页面打开就是「拒绝连接」。所以必须再确认"页面确实没人用了"。
 
-    心跳由 console.html 每 5 秒上报一次（POST /api/heartbeat）。
+    控制台页面定期上报心跳（POST /api/heartbeat）。
     """
     started = time.time()
     print(f"守护控制台：浏览器进程 PID={pid}，并等待页面心跳。")

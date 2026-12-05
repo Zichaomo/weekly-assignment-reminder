@@ -21,13 +21,26 @@ async function main(){
   assert((await page.locator('#runActive').innerText()).includes('获取正文'));
   assert((await page.locator('#runActive').innerText()).includes('运行中'));
   assert((await page.locator('#runHistory').innerText()).includes('检索北化在线'));
-  assert((await page.locator('[data-run="fixture-old-full"]').innerText()).includes('已完成 10/10 门课程'));
+  const recovered=page.locator('[data-run="fixture-old-full"]');
+  assert.equal(await recovered.locator('.run-badge').innerText(),'已完成');
+  assert((await recovered.innerText()).includes('已完成 10/10 门课程 · 平台条目 137 条'));
+  assert.equal(await recovered.locator('.run-error').count(),0,'later cache invalidation must not mark a completed run as failed');
+  const details=recovered.locator('.run-details pre');
+  assert.equal(await details.isVisible(),false);
+  await recovered.locator('.run-details summary').click();
+  assert(await details.isVisible());
+  assert((await details.innerText()).includes('登录状态已过期，正在自动续登'));
+  assert((await details.innerText()).includes('自动续登成功，正在重新检索课程'));
+  const failed=page.locator('[data-run="fixture-auth-failed"]');
+  assert.equal(await failed.locator('.run-badge').innerText(),'失败');
+  assert.equal(await failed.locator('.run-error').innerText(),'认证失败：列表扫描登录态失效');
   assert((await page.locator('[data-run="fixture-old-partial"]').innerText()).includes('已完成 6/10 门课程，失败 3 门'));
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('#dlgLogs')).opacity==='1');
   await page.screenshot({path:path.join(output,'desktop.png')});
   await page.reload();await page.waitForSelector('#list .item');await open();
   await page.waitForFunction(()=>document.querySelector('#runHistory').textContent.includes('历史课程加载超时'));
-  assert((await page.locator('[data-run="fixture-old-full"]').innerText()).includes('已完成 10/10 门课程'));
+  assert((await recovered.innerText()).includes('已完成 10/10 门课程'));
+  assert.equal(await recovered.locator('.run-error').count(),0);
   assert((await page.locator('[data-run="fixture-old-partial"]').innerText()).includes('已完成 6/10 门课程，失败 3 门'));
   await page.route('**/api/runs?*',async route=>{
     const result=await route.fetch();const data=await result.json();

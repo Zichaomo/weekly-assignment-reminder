@@ -8,7 +8,7 @@
      为什么还要这一步：Edge 对 `--app` 窗口**并不总是**遵守 `--start-maximized`
      （实测有版本会忽略），所以启动器两条都做：命令行带参数 + 这里用 Win32 强制。
 
-做法：用 Win32 API 按【窗口标题】找到顶层窗口。窗口标题来自 console.html 的 <title>。
+做法：用 Win32 API 按【窗口标题】找到顶层窗口。窗口标题来自控制台首页的 <title>。
 
 用法：
     python focus_console.py                     # 置前（标题默认「作业提醒控制台」）
@@ -64,7 +64,7 @@ user32.EnumWindows.restype = wintypes.BOOL
 user32.GetMonitorInfoW.restype = wintypes.BOOL
 kernel32 = ctypes.windll.kernel32
 
-# 只认控制台窗口的标题（来自 console.html 的 <title>）。
+# 只认控制台窗口的标题（来自控制台首页的 <title>）。
 # 注意：不能用「作业提醒」这种宽泛词 —— 本项目所在文件夹的
 # 资源管理器窗口标题是「每周作业提醒」，会被误激活（实测踩过）。
 DEFAULT_KEYWORDS = ("作业提醒控制台",)
