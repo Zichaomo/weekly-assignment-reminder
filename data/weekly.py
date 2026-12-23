@@ -31,7 +31,9 @@ import image_delivery
 import run_history
 from platform_auth import AUTH_REQUIRED, AuthenticationRequired, session_version
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import CHILD_FLAGS, PROGRAM_DIR, USER_DATA
+
+ROOT = USER_DATA
 PY = sys.executable
 
 # 子进程统一按 utf-8 输出，避免 Windows 下 GBK 中文把父进程解码搞崩。
@@ -48,7 +50,7 @@ def fetch(extra_args: list = None) -> dict:
     extra_args: 追加给 scrape.py 的命令行参数，例如 ["--with-content"] 表示连作业正文一起抓。
     抓取耗时写进返回值的 _elapsed_sec，方便上层显示「本次抓取用时」。
     """
-    cmd = [PY, str(ROOT / "scrape.py")] + list(extra_args or [])
+    cmd = [PY, *CHILD_FLAGS, str(PROGRAM_DIR / "scrape.py")] + list(extra_args or [])
     t0 = time.time()
     try:
         out = subprocess.run(
@@ -302,7 +304,7 @@ def ensure_login(*, check: bool = True, failed_state: str | None = None) -> bool
         failed_state = session_version(ROOT / 'storage_state.json')
         try:
             r = subprocess.run(
-                [PY, str(ROOT / "login.py"), "--check"],
+                [PY, *CHILD_FLAGS, str(PROGRAM_DIR / "login.py"), "--check"],
                 capture_output=True, text=True, encoding="utf-8",
                 errors="replace", env=env, cwd=str(ROOT), timeout=90,
             )
@@ -315,7 +317,7 @@ def ensure_login(*, check: bool = True, failed_state: str | None = None) -> bool
             return True
 
     print("登录态失效，尝试自动登录（最多 45 秒）...", file=sys.stderr)
-    command = [PY, str(ROOT / 'login.py'), '--auto', '--headless', '--no-wait']
+    command = [PY, *CHILD_FLAGS, str(PROGRAM_DIR / 'login.py'), '--auto', '--headless', '--no-wait']
     if failed_state is not None:
         command.extend(['--reuse-after', failed_state])
     try:
@@ -452,7 +454,7 @@ def send_one(text: str, audience: str, source: str = "weekly",
     path = ROOT / ("last_message_personal.txt" if audience == "personal"
                    else "last_message.txt")
     path.write_text(text, encoding="utf-8")
-    cmd = [PY, str(ROOT / "notify.py"), "--file", str(path),
+    cmd = [PY, *CHILD_FLAGS, str(PROGRAM_DIR / "notify.py"), "--file", str(path),
            "--source", source, "--audience", audience]
     if channel:
         cmd += ["--channel", channel]

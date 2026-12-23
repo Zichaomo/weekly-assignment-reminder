@@ -99,6 +99,9 @@
   let wecomRevision;
   function showWecom(data, message) {
     wecomRevision = data.revision;
+    for (const select of [$('#wecomChannel'), $('#wecomPersonalChannel')]) {
+      for (const option of select.options) option.disabled = Boolean(data.available_channels && !data.available_channels.includes(option.value));
+    }
     $('#wecomChannel').value = data.channel;
     $('#wecomPersonalChannel').value = data.personal_channel;
     $('#wecomPersonalEnabled').checked = data.personal_enabled;
@@ -166,7 +169,7 @@
   const pythonPath = $('#setupPythonPath');
   const pythonStatus = $('#setupPythonStatus');
   const pythonSave = $('#setupPythonSave');
-  const pythonRestart = '从管理菜单停止控制台服务，再双击 console.bat 生效。';
+  const pythonRestart = '从管理菜单停止控制台服务，再双击 console_web.bat 生效。';
   function updatePythonMode() {
     const custom = pythonMode.value === 'custom';
     $('#setupPythonCustom').hidden = !custom;
@@ -180,6 +183,7 @@
   };
   function showSetup(data) {
     setupRevision = data.revision;
+    $('#setupPythonForm').hidden = Boolean(data.installed);
     $('#setupEnvironment').textContent = `Python ${data.python} · Playwright ${data.playwright ? '已安装' : '缺失'} · Pillow ${data.pillow ? '已安装' : '缺失'} · Edge ${data.edge ? '已安装' : '未找到'}`;
     $('#setupPython').textContent = data.python_path;
     pythonPath.value = data.selected_python_path || '';

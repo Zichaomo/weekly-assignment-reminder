@@ -100,6 +100,29 @@ class SystemStatus(IsolatedCase):
             timer.return_value.start.assert_called_once()
             with self.assertRaises(ValueError):server.submit_task('fetch',{})
 
+    def test_shutdown_requires_local_current_idle_backend_and_blocks_new_tasks(self):
+        handler = object.__new__(server.Handler)
+        handler.path = '/api/shutdown'
+        handler._send = lambda status, data: (status, data)
+        handler._body = lambda: {'expected_pid': 7}
+        with patch.object(server, '_RESTARTING', False), \
+             patch.object(server.os, 'getpid', return_value=7), \
+             patch.object(server, 'runtime_busy', return_value=True) as busy, \
+             patch.object(handler, '_settings_origin_allowed', return_value=False) as local, \
+             patch.object(server.threading, 'Timer') as timer:
+            self.assertEqual(handler._do_POST()[0], 403)
+            local.return_value = True
+            self.assertEqual(handler._do_POST()[0], 409)
+            busy.return_value = False
+            handler._body = lambda: {'expected_pid': 8}
+            self.assertEqual(handler._do_POST()[0], 409)
+            timer.assert_not_called()
+            handler._body = lambda: {'expected_pid': 7}
+            handler._do_POST()
+            timer.return_value.start.assert_called_once()
+            with self.assertRaises(ValueError):
+                server.submit_task('fetch', {})
+
     def test_schedule_receipts_exclude_dry_run_test_and_partial_success(self):
         runs=[{'time':'today','ok':True,'channel':'none','error':'https://unit.invalid/?key=secret token=secret'}]
         pushes=[{'time':'old','ok':True,'channel':'wecom','source':'weekly','audience':'class'},

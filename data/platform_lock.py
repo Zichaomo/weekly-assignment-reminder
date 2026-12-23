@@ -19,7 +19,9 @@ import time
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 DEFAULT_LOCK = Path(os.environ.get("HOMEWORK_LOCK_PATH")
                     or (ROOT / "platform.lock"))
 

@@ -14,9 +14,11 @@ import tempfile
 import threading
 from urllib.parse import parse_qs, urlsplit
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import INSTALLED, USER_DATA
+
+ROOT = USER_DATA
 LOCK = threading.RLock()
-CHANNELS = ('clipboard', 'wecom', 'pushplus', 'wechat', 'none')
+CHANNELS = ('clipboard', 'wecom', 'pushplus', 'none') if INSTALLED else ('clipboard', 'wecom', 'pushplus', 'wechat', 'none')
 HOOKS = ('wecom_webhook', 'wecom_webhook_test', 'wecom_webhook_prod', 'personal_webhook')
 
 
@@ -195,6 +197,7 @@ def wecom_status():
     cfg, revision = _read()
     personal = cfg.get('personal') or {}
     return {'revision': revision, 'channel': cfg.get('channel', 'clipboard'),
+            'available_channels': CHANNELS,
             'configured': {key: bool(personal.get('wecom_webhook') if key == 'personal_webhook'
                                      else cfg.get(key)) for key in HOOKS},
             'personal_channel': personal.get('channel', 'wecom'),
@@ -261,6 +264,12 @@ def save_wecom(payload):
         return wecom_status()
 
 
+def edge_available():
+    return any((Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe').is_file()
+               for base in (os.environ.get('ProgramFiles(x86)', ''), os.environ.get('ProgramFiles', ''),
+                            os.environ.get('LOCALAPPDATA', '')) if base)
+
+
 def setup_status():
     cfg, revision = _read()
     directory = config_path().parent
@@ -273,15 +282,17 @@ def setup_status():
     selected_python = cfg.get('python_path', '')
     if not isinstance(selected_python, str):
         selected_python = ''
-    return {'revision': revision, 'needs_setup': not config_path().exists() or cfg.get('setup_completed') is False,
-            'python': sys.version.split()[0], 'python_path': sys.executable,
+    needs_setup = not config_path().exists() or cfg.get('setup_completed') is False
+    if INSTALLED:
+        from first_use import completed
+        needs_setup = not completed()
+    return {'revision': revision, 'needs_setup': needs_setup,
+            'python': sys.version.split()[0], 'python_path': sys.executable, 'installed': INSTALLED,
             'selected_python_path': selected_python,
             'selected_python_available': bool(selected_python and Path(selected_python).is_file()),
             'playwright': importlib.util.find_spec('playwright') is not None,
             'pillow': importlib.util.find_spec('PIL') is not None,
-            'edge': any((Path(base) / 'Microsoft' / 'Edge' / 'Application' / 'msedge.exe').is_file()
-                        for base in (os.environ.get('ProgramFiles(x86)', ''),
-                                     os.environ.get('ProgramFiles', ''), os.environ.get('LOCALAPPDATA', '')) if base),
+            'edge': edge_available(),
             'account': account_status(), 'wecom': wecom_status(), 'course_count': len(courses)}
 
 
@@ -302,6 +313,8 @@ print(json.dumps({'version': list(sys.version_info[:3]), 'missing': missing}))
 
 
 def save_python(payload):
+    if INSTALLED:
+        raise ValueError('安装版使用自带的 Python。')
     with LOCK:
         cfg = _edit(payload)
         value = payload.get('python_path')
@@ -341,6 +354,8 @@ def save_python(payload):
 
 
 def complete_setup(payload):
+    if INSTALLED:
+        raise ValueError('请在桌面端完成首次使用引导。')
     with LOCK:
         cfg = _edit(payload)
         cfg['setup_completed'] = True

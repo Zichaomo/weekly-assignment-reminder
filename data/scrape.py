@@ -82,7 +82,9 @@ LOCK_WAIT_SEC = 120
 
 BASE = "https://course.buct.edu.cn"
 SSO_LOGIN = BASE + "/meol/homepage/common/sso_login.jsp"
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 PROFILE_DIR = ROOT / "browser-profile"
 STATE_FILE = ROOT / "storage_state.json"
 DEBUG_DIR = ROOT / "debug"

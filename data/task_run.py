@@ -35,7 +35,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import INSTALLED, PROGRAM_DIR, USER_DATA
+from platform_lock import LockTimeout
+from update_worker import active_path, maintenance_lock
+
+ROOT = USER_DATA
 for _s in (sys.stdout, sys.stderr):
     try:
         _s.reconfigure(encoding="utf-8", errors="replace")
@@ -124,6 +128,20 @@ def push_status_today(cfg: dict) -> dict:
 
 
 def main() -> int:
+    if not INSTALLED:
+        return _run()
+    try:
+        with maintenance_lock(USER_DATA):
+            if not active_path(USER_DATA).exists():
+                return _run()
+    except LockTimeout:
+        pass
+    log_line('应用正在更新，本次定时任务留待后续触发。')
+    log_task(ok=False, skipped=True, exit_code=75, reason='application-update')
+    return 75
+
+
+def _run() -> int:
     ap = argparse.ArgumentParser(description="定时任务运行器（默认跟随 config）")
     ap.add_argument("--wecom", choices=["config", "test", "prod"], default="config",
                     help="发到哪个群：config=跟随 config.json 的 wecom_webhook（默认，"
@@ -209,7 +227,7 @@ def main() -> int:
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
     # ---- 交给 weekly.py（业务逻辑一行都不重复）----
-    cmd = [sys.executable, str(ROOT / "weekly.py"), "--days", str(args.days)]
+    cmd = [sys.executable, str(PROGRAM_DIR / "weekly.py"), "--days", str(args.days)]
     if args.dry_run:
         cmd.append("--no-send")
     cmd += weekly_flags

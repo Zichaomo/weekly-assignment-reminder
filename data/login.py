@@ -47,7 +47,9 @@ LOGIN_URL = BASE + "/meol/homepage/common/sso_login.jsp"   # 免密入口（不�
 REMINDER_URL = BASE + '/meol/welcomepage/student/interaction_reminder_v8.jsp'
 REMINDER_REFERER = BASE + '/meol/welcomepage/student/index.jsp'
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 PROFILE_DIR = ROOT / "browser-profile"
 STATE_FILE = ROOT / "storage_state.json"
 SHOT_FILE = ROOT / "login_result.png"

@@ -330,6 +330,17 @@ class OriginalImageDelivery(IsolatedCase):
         self.assertEqual(calls,[{'markdown':True},{'markdown':True}])
         self.assertFalse((self.root/'push_log.jsonl').exists(),'component successes must not mark whole task complete')
 
+    def test_native_bundle_reports_when_every_part_was_deduplicated(self):
+        receipt = {}
+        cfg = {**self.cfg, '_delivery_receipt': receipt}
+        with patch.object(delivery, 'inline_markdown', return_value=['layout']), \
+             patch.object(notify, 'send_wecom', return_value=True) as send, patch.object(notify.time, 'sleep'):
+            self.assertTrue(notify.dispatch('提醒', 'wecom', cfg))
+            self.assertFalse(receipt['deduped'])
+            self.assertTrue(notify.dispatch('提醒', 'wecom', cfg))
+            self.assertTrue(receipt['deduped'])
+        send.assert_called_once()
+
     def test_none_never_sends_and_long_text_stays_within_payload_limit(self):
         with patch.object(notify,'send_wecom',side_effect=AssertionError('forbidden')):
             self.assertTrue(notify.dispatch('演练','none',self.cfg))

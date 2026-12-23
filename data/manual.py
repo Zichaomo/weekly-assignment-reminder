@@ -18,12 +18,16 @@
 """
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 MANUAL_FILE = ROOT / "manual.json"
 
 for _stream in (sys.stdout, sys.stderr):
@@ -46,9 +50,16 @@ def load() -> list:
 
 
 def save(items: list) -> None:
-    MANUAL_FILE.write_text(
-        json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=MANUAL_FILE.parent,
+                                         prefix='manual-', suffix='.tmp', delete=False) as stream:
+            pending = Path(stream.name)
+            json.dump(items, stream, ensure_ascii=False, indent=2)
+        os.replace(pending, MANUAL_FILE)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
 
 
 def parse_deadline(s: str):

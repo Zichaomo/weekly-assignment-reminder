@@ -39,7 +39,9 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 sys.path.insert(0, str(ROOT))
 
 for _s in (sys.stdout, sys.stderr):

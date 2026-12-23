@@ -1,0 +1,382 @@
+<Window x:Class="HomeworkReminder.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="作业提醒控制台 · 桌面试用" Width="1280" Height="800"
+        MinWidth="640" MinHeight="360" WindowStartupLocation="CenterScreen"
+        FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="13" UseLayoutRounding="True"
+        Background="#F2EEE4" Foreground="#2F352A" PreviewKeyDown="OnWindowKeyDown">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Paper" Color="#FBF9F3" />
+        <SolidColorBrush x:Key="ListPaper" Color="#F3EFE3" />
+        <SolidColorBrush x:Key="Ink" Color="#2F352A" />
+        <SolidColorBrush x:Key="Muted" Color="#5E6253" />
+        <SolidColorBrush x:Key="Line" Color="#D9D4C6" />
+        <SolidColorBrush x:Key="Olive" Color="#3B4A2D" />
+        <SolidColorBrush x:Key="Sand" Color="#E9DECA" />
+        <SolidColorBrush x:Key="Terracotta" Color="#A34D2C" />
+        <BooleanToVisibilityConverter x:Key="BoolVisibility" />
+
+        <Style TargetType="TextBlock" x:Key="MutedText">
+            <Setter Property="Foreground" Value="{StaticResource Muted}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+        <Style TargetType="TextBlock" x:Key="SectionTitle">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Margin" Value="0,14,0,5" />
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Foreground" Value="{StaticResource Olive}" />
+            <Setter Property="Background" Value="{StaticResource Paper}" />
+            <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="13,7" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" CornerRadius="8" Padding="{TemplateBinding Padding}"
+                                BorderThickness="{TemplateBinding BorderThickness}" BorderBrush="{TemplateBinding BorderBrush}"
+                                Background="{TemplateBinding Background}">
+                            <ContentPresenter RecognizesAccessKey="True" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.82" /></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#AB643D" /></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.42" /></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Background" Value="{StaticResource Olive}" />
+            <Setter Property="BorderBrush" Value="{StaticResource Olive}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="7,4" />
+            <Setter Property="Background" Value="{StaticResource Paper}" />
+            <Setter Property="BorderBrush" Value="{StaticResource Line}" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <DataTemplate x:Key="DocumentPart">
+            <StackPanel Margin="0,4">
+                <TextBlock x:Name="PartText" Text="{Binding Text}" TextWrapping="Wrap" LineHeight="23" />
+                <Image x:Name="PartImage" Source="{Binding Image}" AutomationProperties.Name="{Binding Caption}"
+                       MaxHeight="340" Stretch="Uniform" HorizontalAlignment="Left" />
+            </StackPanel>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Text}" Value="{x:Null}"><Setter TargetName="PartText" Property="Visibility" Value="Collapsed" /></DataTrigger>
+                <DataTrigger Binding="{Binding Image}" Value="{x:Null}"><Setter TargetName="PartImage" Property="Visibility" Value="Collapsed" /></DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Border Margin="10" CornerRadius="13" BorderThickness="1" BorderBrush="{StaticResource Line}" Background="{StaticResource Paper}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="48" /><RowDefinition Height="*" /><RowDefinition Height="32" />
+            </Grid.RowDefinitions>
+
+            <Border Padding="15,5" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+                <DockPanel LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="FirstUseAction" Click="OnOpenFirstUse" Content="首次使用" Visibility="Collapsed"
+                                Margin="0,0,6,0" AutomationProperties.AutomationId="OpenFirstUse" />
+                        <Button Click="OnOpenManagement" IsEnabled="{Binding CanManage}" Content="管理与设置" Margin="0,0,6,0" AutomationProperties.AutomationId="OpenManagement" />
+                        <Button Click="OnOpenRuns" IsEnabled="{Binding CanManage}" Content="运行记录" Margin="0,0,6,0" AutomationProperties.AutomationId="OpenRuns" />
+                        <Button Click="OnReload" Content="读取本地缓存" AutomationProperties.AutomationId="RefreshButton" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="23" Height="23" CornerRadius="5" Background="{StaticResource Olive}" Margin="0,0,9,0">
+                            <Path Data="M 4,1 L 14,1 14,15 4,15 Z M 6,6 L 8,8 12,4 M 6,11 L 12,11"
+                                  Stroke="White" StrokeThickness="1.1" Width="14" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <TextBlock VerticalAlignment="Center" FontWeight="Bold" Text="每周作业提醒" />
+                        <TextBlock x:Name="CacheLabel" Margin="12,0,0,0" VerticalAlignment="Center" Text="{Binding CacheStatus}"
+                                   AutomationProperties.AutomationId="CacheStatus" Style="{StaticResource MutedText}" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <Grid Grid.Row="1" x:Name="Workspace" SizeChanged="OnWorkspaceSizeChanged">
+                <Grid x:Name="WorkPanes">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition x:Name="ListColumn" Width="2*" MaxWidth="500" />
+                        <ColumnDefinition x:Name="DetailColumn" Width="3*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition x:Name="ListRow" Height="*" /><RowDefinition x:Name="DetailRow" Height="0" />
+                    </Grid.RowDefinitions>
+                    <Border x:Name="ListPane" Background="{StaticResource ListPaper}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                            <StackPanel Margin="16,12,16,7">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Today}" Margin="8,0,0,0" VerticalAlignment="Center" Style="{StaticResource MutedText}" />
+                                    <TextBlock Text="近期作业" FontSize="25" FontWeight="SemiBold" />
+                                </DockPanel>
+                                <TextBlock x:Name="Stats" Text="{Binding Statistics}" Style="{StaticResource MutedText}" />
+                                <WrapPanel Margin="0,7,0,0" VerticalAlignment="Center">
+                                    <Grid Width="160" Margin="0,0,8,3">
+                                        <TextBox x:Name="Search" Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.AutomationId="SearchBox" AutomationProperties.Name="搜索课程或作业" />
+                                        <TextBlock Text="搜索课程或作业" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False" Foreground="{StaticResource Muted}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=Search}" Value=""><Setter Property="Visibility" Value="Visible" /></DataTrigger></Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,8,3">
+                                        <TextBlock Text="未来" VerticalAlignment="Center" Margin="0,0,5,0" />
+                                        <TextBox x:Name="Days" Width="35" Text="{Binding DaysText, UpdateSourceTrigger=PropertyChanged}"
+                                                 AutomationProperties.Name="未来天数" MaxLength="2" KeyDown="OnDaysKeyDown" LostKeyboardFocus="OnDaysFocusLost" />
+                                        <TextBlock Text="天" Margin="5,0,0,0" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                    <CheckBox Content="显示已过期" IsChecked="{Binding IncludeExpired}" VerticalAlignment="Center" Margin="0,0,0,3" />
+                                    <CheckBox Content="抓在线测试" IsChecked="{Binding ScanTests}" VerticalAlignment="Center" Margin="8,0,0,3" />
+                                </WrapPanel>
+                            </StackPanel>
+
+                            <ListBox Grid.Row="1" ItemsSource="{Binding Rows}" SelectedItem="{Binding Selected}" BorderThickness="0"
+                                     Background="Transparent" AutomationProperties.AutomationId="AssignmentList" AutomationProperties.Name="作业列表"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListBox.GroupStyle>
+                                    <GroupStyle>
+                                        <GroupStyle.HeaderTemplate>
+                                            <DataTemplate><TextBlock Text="{Binding Name}" Margin="16,8,0,3" FontWeight="SemiBold" Foreground="{StaticResource Olive}" /></DataTemplate>
+                                        </GroupStyle.HeaderTemplate>
+                                    </GroupStyle>
+                                </ListBox.GroupStyle>
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="AutomationProperties.Name" Value="{Binding Title}" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="Padding" Value="9,6" />
+                                        <Setter Property="Margin" Value="8,1" />
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border x:Name="RowSurface" Background="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}" CornerRadius="8">
+                                                        <ContentPresenter HorizontalAlignment="Stretch" />
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" TargetName="RowSurface" Value="#EFEBE0" /></Trigger>
+                                                        <Trigger Property="IsSelected" Value="True"><Setter Property="Background" TargetName="RowSurface" Value="#E6E6D6" /></Trigger>
+                                                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" TargetName="RowSurface" Value="{StaticResource Olive}" /></Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="53" /><ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding DueTime}" FontWeight="Bold" Foreground="{StaticResource Olive}" />
+                                                <TextBlock Text="{Binding DueDay}" Style="{StaticResource MutedText}" FontSize="11" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="7,0,2,0">
+                                                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <WrapPanel>
+                                                    <TextBlock Text="{Binding Course}" Margin="0,0,6,0" Style="{StaticResource MutedText}" FontSize="11" />
+                                                    <TextBlock Text="{Binding SourceLabel}" Foreground="{StaticResource Olive}" FontSize="11" />
+                                                    <TextBlock Text="选修" Margin="6,0,0,0" Foreground="{StaticResource Terracotta}" FontSize="11" Visibility="{Binding Elective, Converter={StaticResource BoolVisibility}}" />
+                                                </WrapPanel>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <TextBlock Grid.Row="1" Text="没有匹配的作业" AutomationProperties.AutomationId="EmptyList" Margin="16,6" Foreground="{StaticResource Muted}">
+                                <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Visible" />
+                                    <Style.Triggers><DataTrigger Binding="{Binding HasRows}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers>
+                                </Style></TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Border>
+
+                    <Grid x:Name="DetailPane" Grid.Column="1">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Border Margin="0" Padding="10,5" BorderThickness="0,0,0,1" BorderBrush="{StaticResource Line}">
+                            <WrapPanel HorizontalAlignment="Right">
+                                <Button Content="检索北化在线" Click="OnFetch" IsEnabled="{Binding CanRunOperations}" Margin="0,0,7,3" AutomationProperties.AutomationId="FetchButton" />
+                                <Button Content="添加作业" Click="OnAddManual" IsEnabled="{Binding CanRunOperations}" Margin="0,0,7,3" AutomationProperties.AutomationId="AddManual" />
+                                <Button Content="在北化在线打开" Click="OnOpenPlatform" IsEnabled="{Binding CanOpenPlatform}" Margin="0,0,7,0" />
+                                <Button x:Name="PreviewAction" Content="预览提醒" Click="OnPreview" IsEnabled="{Binding CanPreview}" Style="{StaticResource PrimaryButton}" AutomationProperties.AutomationId="PreviewButton" />
+                            </WrapPanel>
+                        </Border>
+                        <Border Grid.Row="1" Visibility="{Binding HasActiveTasks, Converter={StaticResource BoolVisibility}}"
+                                Background="#EDF0E5" Padding="12,6" MaxHeight="86">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock Text="{Binding TaskProgress}" TextWrapping="Wrap" Foreground="{StaticResource Olive}"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="TaskProgress" />
+                            </ScrollViewer>
+                        </Border>
+                        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="作业详情">
+                            <StackPanel x:Name="DetailContent" Margin="35,18,30,20">
+                                <TextBlock Text="{Binding Selected.Course}" Style="{StaticResource MutedText}" />
+                                <TextBlock Text="{Binding Selected.Title, TargetNullValue=选择作业查看详情, FallbackValue=选择作业查看详情}"
+                                           AutomationProperties.AutomationId="DetailHeading" FontSize="26" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,3,0,10" />
+                                <StackPanel Visibility="{Binding HasSelection, Converter={StaticResource BoolVisibility}}">
+                                    <Border Background="#F7F2E7" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="12" CornerRadius="10">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <StackPanel><TextBlock Text="截止时间" Style="{StaticResource MutedText}" />
+                                                    <TextBlock Text="{Binding DueDate}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4,6,3" /></StackPanel>
+                                                <StackPanel Grid.Column="1" HorizontalAlignment="Right"><TextBlock Text="还剩" Style="{StaticResource MutedText}" />
+                                                    <TextBlock Text="{Binding Remaining}" TextWrapping="Wrap" FontSize="23" FontWeight="SemiBold">
+                                                        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Olive}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Selected.Group}" Value="今天"><Setter Property="Foreground" Value="{StaticResource Terracotta}" /></DataTrigger>
+                                                                <DataTrigger Binding="{Binding Selected.Group}" Value="明天"><Setter Property="Foreground" Value="#826D47" /></DataTrigger>
+                                                                <DataTrigger Binding="{Binding Selected.Group}" Value="已过期"><Setter Property="Foreground" Value="{StaticResource Muted}" /></DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style></TextBlock.Style>
+                                                    </TextBlock></StackPanel>
+                                            </Grid>
+                                            <ProgressBar Value="{Binding DeadlineProgress, Mode=OneWay}" Height="5" Margin="0,7,0,0" BorderThickness="0" Background="{StaticResource Sand}">
+                                                <ProgressBar.Style><Style TargetType="ProgressBar"><Setter Property="Foreground" Value="{StaticResource Olive}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Selected.Group}" Value="今天"><Setter Property="Foreground" Value="{StaticResource Terracotta}" /></DataTrigger>
+                                                        <DataTrigger Binding="{Binding Selected.Group}" Value="明天"><Setter Property="Foreground" Value="#B28D59" /></DataTrigger>
+                                                        <DataTrigger Binding="{Binding Selected.Group}" Value="已过期"><Setter Property="Foreground" Value="{StaticResource Muted}" /></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style></ProgressBar.Style>
+                                            </ProgressBar>
+                                        </StackPanel>
+                                    </Border>
+                                    <WrapPanel Margin="0,9,0,1">
+                                        <TextBlock Text="{Binding Selected.Submission}" Foreground="{StaticResource Muted}" Margin="0,0,12,0" />
+                                        <TextBlock Text="{Binding Selected.Audience}" Foreground="{StaticResource Olive}" AutomationProperties.AutomationId="AudienceStatus" />
+                                    </WrapPanel>
+                                    <WrapPanel Margin="0,6,0,0">
+                                        <Button Content="刷新正文" Click="OnRefreshBody" Margin="0,0,5,3" AutomationProperties.AutomationId="RefreshBody"
+                                                Visibility="{Binding CanRefreshBody, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="重试本课" Click="OnRetryCourse" Margin="0,0,5,3" AutomationProperties.AutomationId="RetryCourse"
+                                                Visibility="{Binding CanRetryCourse, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="编辑正文与图片" Click="OnOpenAssignmentEditor" Margin="0,0,5,3" AutomationProperties.AutomationId="OpenAssignmentEditor"
+                                                Visibility="{Binding CanEditAssignment, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="{Binding ReminderAction}" Click="OnToggleReminder" Margin="0,0,5,3" AutomationProperties.AutomationId="ReminderToggle"
+                                                Visibility="{Binding CanToggleReminder, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="编辑" Click="OnEditManual" Margin="0,0,5,3" AutomationProperties.AutomationId="EditManual"
+                                                Visibility="{Binding CanEditManual, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="标记完成" Click="OnCompleteManual" Margin="0,0,5,3" AutomationProperties.AutomationId="CompleteManual"
+                                                Visibility="{Binding CanEditManual, Converter={StaticResource BoolVisibility}}" />
+                                        <Button Content="删除" Click="OnRemoveManual" Margin="0,0,5,3" AutomationProperties.AutomationId="RemoveManual"
+                                                Visibility="{Binding CanEditManual, Converter={StaticResource BoolVisibility}}" />
+                                    </WrapPanel>
+                                    <TextBlock Text="任务摘要" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="{Binding Selected.Summary}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding Selected.Supplement.Text}" TextWrapping="Wrap" Foreground="{StaticResource Olive}" Margin="0,5,0,0" />
+                                    <TextBlock Text="作业原文" Style="{StaticResource SectionTitle}" />
+                                    <TextBlock Text="{Binding DetailText}" TextWrapping="Wrap" AutomationProperties.AutomationId="DetailBody" />
+                                    <TextBlock Text="{Binding DetailTime}" Style="{StaticResource MutedText}" Margin="0,4,0,0" />
+                                    <ItemsControl ItemsSource="{Binding DetailPictures}" ItemTemplate="{StaticResource DocumentPart}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+
+                <Border x:Name="PreviewPane" Visibility="{Binding PreviewOpen, Converter={StaticResource BoolVisibility}}"
+                        AutomationProperties.AutomationId="ReminderPreview" Margin="10" HorizontalAlignment="Right" Width="510"
+                        BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="11" Background="{StaticResource Paper}">
+                    <Border.Effect><DropShadowEffect BlurRadius="15" Opacity="0.22" ShadowDepth="3" /></Border.Effect>
+                    <Grid Margin="12">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <DockPanel>
+                            <Button x:Name="PreviewClose" DockPanel.Dock="Right" Content="关闭" Click="OnClosePreview" />
+                            <TextBlock Text="提醒预览" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Grid.Row="1" Text="{Binding PreviewStatus}" AutomationProperties.AutomationId="PreviewStatus" Style="{StaticResource MutedText}" Margin="0,5,0,7" />
+                        <TabControl Grid.Row="2" x:Name="PreviewTabs" Background="{StaticResource ListPaper}" BorderBrush="{StaticResource Line}">
+                            <TabItem Header="班级提醒" AutomationProperties.AutomationId="ClassTab">
+                                <DockPanel Margin="8">
+                                    <Button DockPanel.Dock="Bottom" Content="复制班级提醒" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right"
+                                            Margin="0,7,0,0" IsEnabled="{Binding CanCopy}" Click="OnCopyClass" AutomationProperties.AutomationId="CopyClass" />
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl ItemsSource="{Binding ClassParts}" ItemTemplate="{StaticResource DocumentPart}" />
+                                    </ScrollViewer>
+                                </DockPanel>
+                            </TabItem>
+                            <TabItem Header="个人提醒" AutomationProperties.AutomationId="PersonalTab">
+                                <DockPanel Margin="8">
+                                    <Button DockPanel.Dock="Bottom" Content="复制个人提醒" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right"
+                                            Margin="0,7,0,0" IsEnabled="{Binding CanCopy}" Click="OnCopyPersonal" AutomationProperties.AutomationId="CopyPersonal" />
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl ItemsSource="{Binding PersonalParts}" ItemTemplate="{StaticResource DocumentPart}" />
+                                    </ScrollViewer>
+                                </DockPanel>
+                            </TabItem>
+                        </TabControl>
+                        <Button Grid.Row="3" Content="提前发布" Click="OnConfirmPublish" IsEnabled="{Binding CanPublish}"
+                                HorizontalAlignment="Right" Style="{StaticResource PrimaryButton}" Margin="0,8,0,0"
+                                AutomationProperties.AutomationId="PublishButton" />
+                    </Grid>
+                </Border>
+
+                <Grid x:Name="ManualOverlay" Background="#50000000" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+                    <Border Background="{StaticResource Paper}" Padding="16" Margin="15" CornerRadius="10" MaxWidth="570" MaxHeight="550">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" x:Name="ManualHeading" FontSize="21" FontWeight="SemiBold" Margin="0,0,0,8" />
+                            <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                <Button Content="取消" Click="OnCloseManual" Margin="0,0,6,0" />
+                                <Button x:Name="ManualSaveButton" Content="保存作业" Click="OnSaveManual" Style="{StaticResource PrimaryButton}"
+                                        AutomationProperties.AutomationId="ManualSave" />
+                            </StackPanel>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel>
+                                    <TextBlock Text="科目" Margin="0,0,0,3" />
+                                    <TextBox x:Name="ManualCourse" AutomationProperties.Name="科目" />
+                                    <TextBlock Text="作业内容" Margin="0,10,0,3" />
+                                    <TextBox x:Name="ManualTitle" AutomationProperties.Name="作业内容" />
+                                    <TextBlock Text="截止日期与时间" Margin="0,10,0,3" />
+                                    <WrapPanel>
+                                        <TextBox x:Name="ManualDate" Width="135" Margin="0,0,7,0" AutomationProperties.Name="截止日期" />
+                                        <TextBox x:Name="ManualTime" Width="80" AutomationProperties.Name="截止时间" />
+                                    </WrapPanel>
+                                    <TextBlock Text="备注" Margin="0,10,0,3" />
+                                    <TextBox x:Name="ManualNote" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="59" AutomationProperties.Name="备注" />
+                                    <TextBlock x:Name="ManualError" Foreground="{StaticResource Terracotta}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+
+                <Grid x:Name="ConfirmationOverlay" Background="#58000000" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+                    <Border Background="{StaticResource Paper}" Padding="18" Margin="14" CornerRadius="10"
+                            MaxWidth="570" MaxHeight="400" VerticalAlignment="Center">
+                        <DockPanel>
+                            <TextBlock x:Name="ConfirmationHeading" DockPanel.Dock="Top" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8" />
+                            <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Orientation="Horizontal" Margin="0,10,0,0">
+                                <Button x:Name="CancelOperation" Content="取消" Click="OnCancelConfirmation" Margin="0,0,6,0" />
+                                <Button x:Name="ConfirmOperation" Click="OnConfirmOperation" Style="{StaticResource PrimaryButton}" />
+                            </StackPanel>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="ConfirmationText" TextWrapping="Wrap" LineHeight="22" />
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <Border Grid.Row="2" Padding="12,4" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+                <TextBlock Text="{Binding Status}" AutomationProperties.AutomationId="ConsoleStatus" AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource Muted}"
+                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Status}" VerticalAlignment="Center" />
+            </Border>
+        </Grid>
+    </Border>
+</Window>

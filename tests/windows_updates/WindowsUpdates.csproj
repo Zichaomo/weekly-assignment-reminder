@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../desktop/HomeworkReminder.Desktop/AppUpdateFeed.cs" Link="AppUpdateFeed.cs" />
+    <Compile Include="../../desktop/HomeworkReminder.Desktop/InstalledUpdates.cs" Link="InstalledUpdates.cs" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
+  </ItemGroup>
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);INSTALLER_BUILD</DefineConstants>
+  </PropertyGroup>
+</Project>

@@ -10,7 +10,9 @@ import time
 import urllib.request
 from platform_lock import process_info
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import PROGRAM_DIR, PYTHON_COMMAND, USER_DATA
+
+ROOT = PROGRAM_DIR
 
 
 def main():
@@ -28,8 +30,8 @@ def main():
     else:
         return 2
     env = dict(os.environ, HOMEWORK_CONSOLE_PORT=str(args.port))
-    with (ROOT / 'server_console.log').open('ab') as log:
-        child = subprocess.Popen([sys.executable,'-u',str(ROOT/'server.py')], cwd=str(ROOT),
+    with (USER_DATA / 'server_console.log').open('ab') as log:
+        child = subprocess.Popen([*PYTHON_COMMAND,'-u',str(ROOT/'server.py')], cwd=str(ROOT),
             env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             creationflags=0x08000000 if os.name=='nt' else 0,close_fds=True)
     deadline=time.monotonic()+25

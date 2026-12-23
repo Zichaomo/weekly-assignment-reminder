@@ -2,6 +2,8 @@
 # webhook 的 key= 就是群发口令，任何人拿到都能往群里发消息
 data/config.json
 data/settings-*.tmp
+data/first-use.json
+data/first-use-*.tmp
 # 登录会话（CAS 票据 TGC / JSESSIONID），能直接进你的北化在线账号
 data/storage_state.json
 
@@ -16,6 +18,7 @@ screenshots/
 # ── 运行时数据（本地状态，不是代码）────────────────
 data/hw.json
 data/manual.json
+data/manual-*.tmp
 data/last_message.txt
 data/login_result.png
 data/login-normal.html
@@ -103,3 +106,11 @@ data/platform.lock
 data/platform-access.lock
 data/course_rules.json
 data/course-rules-*.tmp
+
+# .NET 桌面构建输出
+desktop/**/bin/
+desktop/**/obj/
+/tests/windows_updates/bin/
+/tests/windows_updates/obj/
+/packaging/.work/
+/packaging/releases/

@@ -31,7 +31,9 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 sys.path.insert(0, str(ROOT))
 
 # 强制本进程以 utf-8 输出，保证被 PowerShell 以 UTF8 读回时一致
@@ -313,7 +315,8 @@ def run_refresh_courses():
                 try:
                     page.goto(scrape.SSO_LOGIN, wait_until="domcontentloaded", timeout=60000)
                     if not scrape.wait_authenticated(page, ctx, timeout=12):
-                        return {"ok": False, "error": "未登录或会话已过期，请在管理菜单的学校账号面板完成登录"}
+                        return {"ok": False, "error_code": "auth_required",
+                                "error": "未登录或会话已过期，请在管理菜单的学校账号面板完成登录"}
                     try:
                         scrape.bind_page_identity(page)
                     except cache_store.AccountIdentityConflict as exc:
@@ -374,7 +377,7 @@ def _data_source_fields(source: str, age_sec):
 
 def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
                 pool: bool = False, prefetched: dict = None,
-                prefetched_age_sec: float = None):
+                prefetched_age_sec: float = None, *, expected_preview_revision=None):
     coverage = None
     try:
         if pool:
@@ -434,6 +437,20 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
     import image_delivery
     class_images = image_delivery.collect(class_items)
     personal_images = image_delivery.collect(personal_items)
+    cfg = dict(notify.load_config())
+    ch = str(channel or cfg.get('channel') or 'clipboard').lower()
+    pready, pwhy = notify.personal_ready(cfg)
+    personal_cfg = notify.personal_cfg(cfg) if pready else {}
+    p_ch = personal_cfg.get('channel')
+    revision = cache_store.version_hash({
+        'scope': cache_store.account_scope(), 'days': days,
+        'class': [ch, notify.dedup_target(ch, cfg), cfg.get('pushplus_topic') if ch == 'pushplus' else None, msg, class_images],
+        'personal': [p_ch, notify.dedup_target(p_ch, cfg, 'personal') if pready else None,
+                     personal_cfg.get('pushplus_topic') if p_ch == 'pushplus' else None, msg_personal, personal_images],
+    })
+    if expected_preview_revision is not None and revision != expected_preview_revision:
+        return {'ok': False, 'sent': False, 'error': '提醒内容或推送渠道已变化，请重新预览并确认。'}
+
     (ROOT / "last_message.txt").write_text(msg, encoding="utf-8")
     (ROOT / "last_message_personal.txt").write_text(msg_personal, encoding="utf-8")
 
@@ -464,17 +481,19 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
             "channel": channel or "默认",
             "coverage": coverage,
             "cache_blocked": bool((coverage or {}).get("publish_block_reasons")),
+            'publish_revision': revision,
+            'audiences': {'class_channel': ch, 'personal_channel': p_ch},
         }
         out.update(_data_source_fields(data_source, prefetched_age_sec))
         out["data_fetched_at"] = ((coverage or {}).get("updated_at")
                                   if data_source == "cache" else None)
         return out
 
-    cfg = dict(notify.load_config())
     cfg['_image_manifest'] = class_images
     class_errors = []
     cfg['_delivery_errors'] = class_errors
-    ch = (channel or cfg.get("channel", "clipboard")).lower()
+    class_receipt = {}
+    cfg['_delivery_receipt'] = class_receipt
 
     # 去重：同一目标上、窗口内推过完全一样的内容就跳过
     # （防止手滑连点两次「提前发布」重复打扰；按目标区分，测试群发过不影响班级群）
@@ -492,15 +511,16 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
         except Exception as e:  # noqa: BLE001
             notify.log_push("hub", ch, msg, False,
                             note=f"exception:{type(e).__name__}", target=target)
-            return {"ok": False, "error": f"推送异常：{type(e).__name__}", "message": msg}
-        notify.log_push("hub", ch, msg, sent,
-                        note="" if sent else "send-failed", target=target)
+            error = f"推送异常：{type(e).__name__}"
+            return {'ok': False, 'sent': False, 'error': error, 'message': msg,
+                    'class_delivery': {'status': 'failed', 'error': error},
+                    'personal_delivery': {'status': 'unattempted' if pready else 'skipped'}}
+        notify.log_push("hub", ch, msg, sent, note='duplicate-skipped' if class_receipt.get('deduped')
+                        else '' if sent else 'send-failed', target=target)
 
     # 个人小群那条：可选通道，失败不影响班级群那条（两者各自记账）
     personal = {"ok": True, "skipped": True, "note": "未启用"}
-    pready, pwhy = notify.personal_ready(cfg)
     if pready:
-        p_ch = notify.personal_cfg(cfg)["channel"]
         p_target = notify.dedup_target(p_ch, cfg, "personal")
         p_dup = notify.recent_duplicate(msg_personal, window, p_target) if not personal_images else None
         if p_dup:
@@ -509,12 +529,16 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
         else:
             try:
                 personal_errors = []
+                personal_receipt = {}
                 p_sent = notify.dispatch(msg_personal, p_ch,
-                    {**cfg, '_image_manifest':personal_images, '_delivery_errors':personal_errors}, audience="personal")
+                    {**cfg, '_image_manifest': personal_images, '_delivery_errors': personal_errors,
+                     '_delivery_receipt': personal_receipt}, audience='personal')
+                p_deduped = bool(personal_receipt.get('deduped'))
                 notify.log_push("hub", p_ch, msg_personal, p_sent,
-                                note="" if p_sent else "send-failed",
+                                note='duplicate-skipped' if p_deduped else '' if p_sent else 'send-failed',
                                 target=p_target, audience="personal")
-                personal = {"ok": p_sent, "sent": p_sent, "channel": p_ch,
+                personal = {"ok": p_sent, "sent": p_sent and not p_deduped, "channel": p_ch,
+                            'deduped': p_deduped,
                             "count": len(personal_items),
                             "note": "" if p_sent else "推送失败"}
                 if not p_sent:
@@ -527,10 +551,24 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
     else:
         personal = {"ok": True, "skipped": True, "note": pwhy}
 
+    def delivery_status(ok, duplicate, selected_channel):
+        if not ok:
+            return 'failed'
+        if selected_channel in (None, 'none'):
+            return 'skipped'
+        if duplicate:
+            return 'deduped'
+        return 'copied' if selected_channel == 'clipboard' else 'sent'
+
+    class_deduped = bool(dup or class_receipt.get('deduped'))
+    class_delivery = {'status': delivery_status(sent, class_deduped, ch),
+                      'error': run_history.redact('；'.join(class_errors)) if not sent else None}
+    personal_delivery = {'status': delivery_status(personal['ok'], personal.get('deduped'), p_ch),
+                         'error': personal.get('error')}
     out = {
         "ok": sent and personal.get('ok', False),
-        "sent": bool((sent and not dup) or personal.get('sent')), "message": msg,
-        "deduped": bool(dup) and bool(personal.get('deduped') or personal.get('skipped')),
+        "sent": bool((sent and not class_deduped) or personal.get('sent')), "message": msg,
+        "deduped": class_deduped and bool(personal.get('deduped') or personal.get('skipped')),
         "note": note if dup else '',
         "images": class_images, "images_personal": personal_images,
         "message_personal": msg_personal,
@@ -538,6 +576,9 @@ def run_publish(days: int, no_send: bool, channel: str, sweep: bool = False,
         "elective_count": len(elec),
         "channel": ch, "personal": personal,
         "coverage": coverage,
+        'class_delivery': class_delivery, 'personal_delivery': personal_delivery,
+        'partial': ((class_delivery['status'] == 'failed' and personal_delivery['status'] in ('sent', 'copied', 'deduped'))
+                    or (personal_delivery['status'] == 'failed' and class_delivery['status'] in ('sent', 'copied', 'deduped'))),
     }
     if not out['ok']:
         failures = []
@@ -883,6 +924,7 @@ def run_content(hwtid: str = "", item_keys=None, hwtids=None, force: bool = Fals
                             return {"ok": False, "requested": len(selected),
                                     "cached": len(fresh), "ok_count": 0,
                                     "failed": 0, "remaining": remaining,
+                                    'error_code': weekly.AUTH_REQUIRED,
                                     "error": "未登录或会话已过期，请在管理菜单的学校账号面板完成登录",
                                     "items": results}
                         try:

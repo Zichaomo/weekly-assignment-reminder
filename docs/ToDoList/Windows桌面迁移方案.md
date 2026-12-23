@@ -18,16 +18,16 @@ WPF 提供 XAML、控件模板、数据绑定和二维图形能力，可覆盖�
 
 | 已核对的入口 | 对迁移的意义 |
 | --- | --- |
-| [console.bat](../../console.bat)、[Python 选择器](../../data/launch_with_python.ps1)、[隐藏启动脚本](../../data/run_hidden.vbs) | 选择配置的解释器、探测 8277、等待 HTTP 就绪、复用或新开最大化 Edge 窗口。目前冷启动传入空监视 PID，普通关窗后的服务可以持续运行 |
+| [console_web.bat](../../console_web.bat)、[Python 选择器](../../data/launch_with_python.ps1)、[隐藏启动脚本](../../data/run_hidden.vbs) | 选择配置的解释器、探测 8277、等待 HTTP 就绪、复用或新开最大化 Edge 窗口。冷启动传入空监视 PID，普通关窗后的服务可以持续运行 |
 | [当前首页](../../data/ui/index.html)、[页面行为](../../data/ui/js/app.js)、[布局覆盖](../../data/ui/css/connected.css) | 默认首页使用真实 API。列表分组、按分钟更新倒计时、任务轮询、检索后补正文、双受众图文预览都有客户端逻辑。用当前页面定义功能，用 [ui_v0](../../ui_v0/) 核对设计 |
 | [请求处理与任务队列](../../data/server.py)、[缓存与身份](../../data/cache_store.py)、[本机设置](../../data/local_settings.py) | Python 已拥有 SQLite、账号范围、DPAPI 凭据、配置保存、任务去重与发布检查。桌面端以应用接口读写，由服务端判定保存或发送结果 |
 | [定时执行](../../data/task_run.py)、[后台版本](../../data/console_runtime.py)、[重启工作进程](../../data/restart_backend.py) | 定时任务可在主界面关闭时运行。后台更新会更换 Python 进程，当前版本指纹覆盖 Python 和 Web 资源。桌面程序需独立显示版本 |
-| [管理面板接线](../../data/ui/js/management.js)、[定时与更新面板](../../data/system_panel.js)、[课程规则面板](../../data/course_rules.js) | 部分菜单和弹窗由脚本动态创建。迁移试用期间，当前 Web 控制台可通过 `console.bat` 作为回退入口 |
+| [管理面板接线](../../data/ui/js/management.js)、[定时与更新面板](../../data/system_panel.js)、[课程规则面板](../../data/course_rules.js) | 部分菜单和弹窗由脚本动态创建。当前 Web 控制台可通过 `console_web.bat` 作为回退入口 |
 
 ## 桌面程序如何接入
 
 1. **项目与部署。** 建议新增 `desktop/HomeworkReminder.Desktop/`，使用 C#、`net10.0-windows` 和 `UseWPF=true`。本次 `dotnet --info` 在当前环境仅检出 x64 的 .NET 8.0.15 运行时（含 Windows Desktop），未检出 SDK。实施机先准备 .NET 10 SDK，首批试用建议发布 win-x64 自包含目录，安装在现有项目旁可写位置，升级只替换桌面程序目录。后台仍使用 Python、Playwright、Pillow 和 Edge，按现有部署指引准备。自包含包的 .NET 补丁需随包重新发布。[.NET 支持周期](https://dotnet.microsoft.com/en-us/platform/support/policy/dotnet-core) · [.NET 发布方式](https://learn.microsoft.com/en-us/dotnet/core/deploying/)
-2. **单实例与连接。** 建议按当前用户和项目目录设置命名互斥量，重复启动通过本机命名管道唤起既有窗口。复用现有 Python 选择顺序，将“选择解释器”和“打开 Edge”拆开。以项目路径和参数列表隐藏启动服务，兼容中文、空格和自选 Python。默认连 `127.0.0.1:8277`，测试注入 fixture 端口。新开或复用都在 20 秒内检查 `/api/runtime`。现有响应含 PID 和代码指纹，未标识项目目录与接口代际。建议增加向后兼容的项目实例标识及 API 版本，与本机期望值匹配才连接。端口属于其他程序、另一份项目或旧服务时给出具体处理入口，避免向未知服务提交设置。
+2. **单实例与连接。** 建议按当前用户和项目目录设置命名互斥量，重复启动通过本机命名管道唤起既有窗口。复用现有 Python 选择顺序，将“选择解释器”和“打开 Edge”拆开。以项目路径和参数列表隐藏启动服务，兼容中文、空格和自选 Python。默认连 `127.0.0.1:8277`，测试注入 fixture 端口。新开或复用都在 20 秒内检查 `/api/runtime`。第一阶段在 PID 和版本指纹之外增加项目实例标识及 API 版本，与本机期望值匹配才连接。端口属于其他程序、另一份项目或旧服务时给出具体处理入口，避免向未知服务提交设置。
 3. **窗口与后台寿命。** 首版建议普通关窗只退出 WPF，让正在执行的检索或发布继续完成。关闭时释放轮询、图片和客户端连接。重新打开从 `/api/runs` 恢复进行中任务，按 ID 续查。显式“停止后台”由用户操作。现有 `/api/shutdown` 会延时强退，若接入该动作，应先在后端生命周期锁内校验忙碌状态，阻止新任务与停止竞争，再允许空闲服务退出。点“更新后台”沿用 `expected_pid`、`expected_version`，限时重连，验证新 PID、目标版本与项目标识，保留筛选和手动录入草稿。
 4. **界面与网络。** XAML 负责布局与控件模板，ViewModel 保存选择、草稿、忙碌和错误状态。共享一个本机 `HttpClient`，按实际路由建立请求和响应类型，同时判断 HTTP 状态与业务字段 `ok`。设置走本机 JSON 接口，禁止自动重定向到其他地址。密码和机器人地址只在提交时使用，空值沿用后端约定，日志、测试快照和桌面偏好不保存这些字段。切换条目时取消旧读取或丢弃迟到结果。发布响应丢失时先查运行记录，避免自动重提。
 
@@ -61,6 +61,8 @@ WPF 提供 XAML、控件模板、数据绑定和二维图形能力，可覆盖�
 
 ## 验收与新会话复核
 
+完整安装与升级阶段的 Windows 实机证据、360 事件及待办见 [Windows 桌面版 Beta 验收报告](Windows桌面版Beta验收报告.md)。Beta 发布前独立验收 360 开启时的普通用户无干预安装。Setup 和 MSI 如均交付须分别验证。便携基线的首次使用、后台生命周期及本地 HTTPS 升级已有实机记录，成品安装、实装升级入口、卸载重装、开机自启及托盘仍待验收。
+
 **每阶段先写能失败的用例，再实现。** 两端均接 [隔离 HTTP fixture](../../tests/browser_fixture_server.py) 的随机端口，使用临时 SQLite、配置和图片。通过 Playwright 操作当前 Web 控制台作为参照。桌面端用 ViewModel 契约测试和 Windows UI Automation 操作真实窗口，比较同一份业务结果。登录、计划任务写入、群发送和后台重启在 fixture 内有拦截。进程生命周期另用临时项目副本及独立服务进程演练。实发验证仅允许测试群，默认用本地不发送预览。
 
 | 验收对象 | 检查方式与通过条件 |
@@ -69,9 +71,63 @@ WPF 提供 XAML、控件模板、数据绑定和二维图形能力，可覆盖�
 | 真实数据状态与发布一致性 | 使用后端实际序列化的脱敏 fixture，覆盖空、长文本、多图、过期、部分失败、身份变更和保存冲突。比对两份文案、图片顺序与归属、屏蔽原因和预览按钮状态。复跑 [HTTP 接口](../../tests/test_server_api.py)、[补充](../../tests/test_assignment_supplements.py)、[图片发送](../../tests/test_image_delivery.py) 与对应浏览器回归 |
 | 生命周期与部署 | 双击两次只出现一个桌面窗口。覆盖新启动、复用服务、异项目占端口、缺 Python、中文路径、关窗时正在抓取、重开追踪、空闲停止、更新超时与回退。用 [解释器回归](../../tests/test_runtime_paths.py) 和 [后台状态回归](../../tests/test_system_status.py) 守住原有契约 |
 
-本次评估已运行 27 项现有回归，覆盖 HTTP 接口、后台状态和仓库检查。桌面端尚处于设计阶段，表中的 WPF 交互、性能和发布包需要在实施时实测。
+迁移前评估运行了 27 项回归，覆盖 HTTP 接口、后台状态和仓库检查。
 
-### 下一个会话的四项只读复核
+### 第一阶段试用
+
+项目根目录执行以下命令可构建 Windows x64 自包含桌面目录。构建后双击 `desktop.bat`，程序会连接同项目的 Python 后台，必要时按现有解释器选择规则启动。当前 Web 专用入口为 `console_web.bat`。
+
+```powershell
+dotnet publish desktop/HomeworkReminder.Desktop -c Release -r win-x64 --self-contained true
+```
+
+也可用 .NET 10 SDK 直接运行源码。开发时可指定 `--backend-port`，并用 `--attach-only` 连接已启动的隔离后端。
+
+```powershell
+dotnet run --project desktop/HomeworkReminder.Desktop
+powershell.exe -NoProfile -STA -File tests/desktop_phase1.ps1
+powershell.exe -NoProfile -STA -File tests/desktop_phase1.ps1 -Published
+```
+
+第一阶段试用包括分组列表、搜索和日期筛选、详情、图片、双受众本地预览、复制、单实例和关窗复开。安装程序和应用内更新按[安装即用方案](Windows安装即用方案.md)实施。
+
+2026-12-05 的本机发布版验收覆盖两个受众的文案逐字对照、原生窗口缩窄、重复打开、中文及空格路径冷启动、空缓存，以及拒绝连接其他项目的后台。自包含试用目录约 140 MiB。一次本机隔离冷启动测得 6.74 秒，窗口就绪时工作集约 208 MiB。完整 DPI 矩阵与干净系统安装留待后续试用阶段。
+
+### 第二阶段日常主流程
+
+桌面端通过原有本机 API 检索、重试本课、刷新单条正文，并显示续登和课程进度。完整检索结束后，后台按每批 12 条补齐当前期限内缺失的正文。关窗后后台继续执行。重开窗口可以从最近运行记录跟踪结果。
+
+手动作业可新增、编辑、标记完成和删除。平台条目可从班级及个人提醒中排除，也可恢复。提前发布前显示两类提醒实际将走的渠道。后端核对已确认的文案、图片和渠道，变化时要求重新预览。班级和个人分别显示发送、去重、未发送或失败结果。发布请求编号用于响应丢失时查回同一任务。
+
+启动器沿用 `desktop.bat`。已运行的第一阶段后台可以继续提供本地列表和预览，重启到当前版本后启用新增操作。原生回归使用替身验证发送结果，命令如下。
+
+```powershell
+powershell.exe -NoProfile -STA -File tests/desktop_phase1.ps1 -Published -ExerciseDaily
+```
+
+### 第三阶段编辑与管理
+
+作业详情中的“编辑正文与图片”打开原生编辑窗口。可保存确认后的正文、恢复自动正文，或只停发正文。补充页支持粘贴截图、选择 PNG/JPG、调整顺序和移除图片。裁剪页可按图维护多个区域，使用拖动或 0–1 坐标保存，支持恢复单张原图和导出裁剪 JSON。保存前核对后台版本，遇到冲突时保留草稿。
+
+“管理与设置”提供课程、测试和选修三个名单，课程规则试算与恢复，学校账号与 Edge 凭据导入，企微通道，Python 环境和定时设置。运行记录可展开步骤并加载更早的记录。后台更新后核对项目标识、进程和版本。显式停止只对空闲后台生效，关窗后后台继续运行。
+
+使用下列命令验收编辑与管理。验收用隔离数据和替身模拟学校登录、定时授权和发送，后台更新、停止和重连在独立项目副本上执行。
+
+```powershell
+powershell.exe -NoProfile -STA -File tests/desktop_phase1.ps1 -Published -ExerciseManagement
+```
+
+### 第四阶段并行试用与入口切换
+
+2026-12-06 在本机切换日常入口。`console.bat` 优先打开桌面发布版，源码目录尚未构建时打开 Web。`console_web.bat` 保留 Web 专用入口。两端各自复用窗口，共用 8277 后台。Web 启动器先验证项目身份，端口上是其他服务时会停止启动。
+
+隔离演练从已有手动作业开始，桌面版和 Web 版依次编辑同一条记录和同一张图片。两端可读同一份运行记录，切换前后定时状态一致。在 Windows 11 25H2 的临时目录、临时应用数据目录和仅有系统工具的 PATH 中，使用项目配置的 Python 冷启动自包含包并读到空列表。独立 Windows 虚拟机和对外安装包仍属于后续[安装即用方案](Windows安装即用方案.md)。
+
+```powershell
+powershell.exe -NoProfile -STA -File tests/desktop_phase1.ps1 -Published -ExerciseParallel
+```
+
+### 迁移前的只读复核
 
 1. 对照首页、动态菜单和上表，标出遗漏功能，并确认“原生页面”是否符合预期。
 2. 对照 `console.bat`、`run_hidden.vbs`、`server.py` 和 `restart_backend.py`，逐条验证启动、关窗、停止及更新假设，确认普通关窗时保留后台的取舍。

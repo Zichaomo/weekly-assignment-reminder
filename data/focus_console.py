@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
-"""控制台窗口工具：置前 / 最大化（console.bat 用）。
+"""Web 控制台窗口工具：置前 / 最大化（console_web.bat 用）。
 
 两个用途：
-  1. 第二次双击 console.bat：把已存在的「作业提醒控制台」窗口置于前台
+  1. 第二次双击 console_web.bat：把已存在的「作业提醒控制台」窗口置于前台
      （Edge 的 --app 每次都会新建实例，所以要改成"找旧窗口并激活"）。
   2. 首次启动：`--maximize` 把刚打开的应用窗口最大化。
      为什么还要这一步：Edge 对 `--app` 窗口**并不总是**遵守 `--start-maximized`
@@ -11,7 +11,7 @@
 做法：用 Win32 API 按【窗口标题】找到顶层窗口。窗口标题来自控制台首页的 <title>。
 
 用法：
-    python focus_console.py                     # 置前（标题默认「作业提醒控制台」）
+    python focus_console.py                     # 置前（默认识别 Web 控制台标题）
     python focus_console.py --maximize --wait 8 # 最多等 8 秒找到窗口再最大化
     python focus_console.py 我的标题            # 自定义标题关键字
 退出码：0 = 成功；1 = 没找到
@@ -45,6 +45,8 @@ user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextLengthW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowTextW.restype = ctypes.c_int
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
@@ -64,10 +66,8 @@ user32.EnumWindows.restype = wintypes.BOOL
 user32.GetMonitorInfoW.restype = wintypes.BOOL
 kernel32 = ctypes.windll.kernel32
 
-# 只认控制台窗口的标题（来自控制台首页的 <title>）。
-# 注意：不能用「作业提醒」这种宽泛词 —— 本项目所在文件夹的
-# 资源管理器窗口标题是「每周作业提醒」，会被误激活（实测踩过）。
-DEFAULT_KEYWORDS = ("作业提醒控制台",)
+# 当前 Web 首页及仍在运行的旧页面标题。
+DEFAULT_KEYWORDS = ("每周作业提醒", "作业提醒控制台")
 
 
 def _title(hwnd: int) -> str:
@@ -79,15 +79,28 @@ def _title(hwnd: int) -> str:
     return buf.value
 
 
+def _window_class(hwnd: int) -> str:
+    name = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(hwnd, name, len(name))
+    return name.value
+
+
 def find_windows(keywords) -> list:
     """返回 [(hwnd, title), ...]，按顶层可见窗口过滤。"""
     found = []
+    browser_only = keywords == DEFAULT_KEYWORDS
 
     def cb(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
             return True
         t = _title(hwnd)
-        if t and any(k in t for k in keywords):
+        if browser_only:
+            matches = any(t == title or t.startswith(title + ' - ') for title in keywords)
+            if not matches or _window_class(hwnd) != 'Chrome_WidgetWin_1':
+                return True
+        elif not t or not any(k in t for k in keywords):
+            return True
+        if t:
             found.append((hwnd, t))
         return True
 
@@ -209,7 +222,7 @@ def main() -> int:
     if not wins:
         return 1
     # 优先选标题完全匹配的
-    wins.sort(key=lambda x: (x[1] != "作业提醒控制台",))
+    wins.sort(key=lambda x: x[1] not in DEFAULT_KEYWORDS)
     hwnd, title = wins[0]
     if do_max:
         ok_max = maximize(hwnd)

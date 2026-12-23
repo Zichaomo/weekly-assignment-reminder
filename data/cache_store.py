@@ -14,7 +14,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import USER_DATA
+
+ROOT = USER_DATA
 PLATFORM = "buct-theol"
 PARSE_VERSION = "2026-10-25.1"
 _SCOPE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,96}$")

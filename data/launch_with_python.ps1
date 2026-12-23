@@ -1,4 +1,7 @@
-param([Parameter(Mandatory)][ValidateSet('console', 'setup', 'login')][string]$Launcher)
+param(
+    [Parameter(Mandatory)][ValidateSet('console', 'console_web', 'setup', 'login')][string]$Launcher,
+    [switch]$ResolveOnly
+)
 
 function Test-PythonPath([string]$Path) {
     return $Path -match '^[a-z]:[\\/](?:[^:"%<>|?*\x00-\x1f]+[\\/])?python\.exe$' -and
@@ -24,12 +27,20 @@ if (-not (Test-PythonPath $python)) {
         Select-Object -First 1 -ExpandProperty Source
 }
 if (-not (Test-PythonPath $python)) {
+    if ($ResolveOnly) { exit 1 }
     Write-Host 'Python was not detected. Install Python 3.10 or newer, or enter an existing interpreter.'
     $python = (Read-Host 'Full path to python.exe (Enter to cancel)').Trim().Trim('"')
     if (-not (Test-PythonPath $python)) { exit 1 }
 }
 
+if ($ResolveOnly) {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    [Console]::WriteLine($python)
+    exit 0
+}
+
 # Keep the path Unicode throughout. The child batch file reads it from the environment.
+if ($Launcher -eq 'console') { $Launcher = 'console_web' }
 $env:HOMEWORK_LAUNCH_PYTHON = $python
 & (Join-Path (Split-Path -Parent $PSScriptRoot) "$Launcher.bat")
 exit $LASTEXITCODE

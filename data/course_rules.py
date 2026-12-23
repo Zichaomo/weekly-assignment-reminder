@@ -15,6 +15,8 @@ DEFAULTS = [
     {'id': 'embedded', 'course': '嵌入式系统创新应用与实践', 'match': 'exact', 'mode': 'full', 'lines': 3},
     {'id': 'complex', 'course': '复变函数', 'match': 'prefix', 'mode': 'images', 'lines': 3},
 ]
+from runtime_paths import USER_DATA
+
 LOCK = threading.RLock()
 
 
@@ -23,7 +25,7 @@ class Conflict(ValueError):
 
 
 def path():
-    config = Path(os.environ.get('HOMEWORK_CONFIG_PATH') or Path(__file__).with_name('config.json'))
+    config = Path(os.environ.get('HOMEWORK_CONFIG_PATH') or (USER_DATA / 'config.json'))
     return config.with_name('course_rules.json')
 
 

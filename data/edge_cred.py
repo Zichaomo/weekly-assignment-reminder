@@ -26,7 +26,9 @@ import tempfile
 from ctypes import wintypes
 from pathlib import Path
 
-PROFILE_DIR = Path(__file__).resolve().parent / "browser-profile"
+from runtime_paths import USER_DATA
+
+PROFILE_DIR = USER_DATA / "browser-profile"
 LOCAL_STATE = PROFILE_DIR / "Local State"
 LOGIN_DB = PROFILE_DIR / "Default" / "Login Data"
 

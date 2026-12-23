@@ -11,7 +11,9 @@ from datetime import date
 
 import run_history
 
-ROOT=Path(__file__).resolve().parent
+from runtime_paths import INSTALLED, PROGRAM_DIR, USER_DATA
+
+ROOT=USER_DATA
 _cache=None
 _at=0
 _lock=threading.Lock()
@@ -20,7 +22,7 @@ _lock=threading.Lock()
 def _query_windows():
     if os.name!='nt':
         return {'available':False,'error':'当前系统不支持 Windows 计划任务查询','tasks':[]}
-    expected=str(ROOT).replace("'","''")
+    expected=str(PROGRAM_DIR).replace("'","''")
     script=r'''[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new()
 $s=New-Object -ComObject Schedule.Service
 $s.Connect()
@@ -120,6 +122,8 @@ def today_failure():
 
 
 def snapshot(force=False):
+    if INSTALLED:
+        return {'available': False, 'error': '安装试用版暂未启用独立定时任务。', 'tasks': []}
     global _cache,_at
     with _lock:
         if force or _cache is None or time.monotonic()-_at>30:

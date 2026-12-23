@@ -40,7 +40,9 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:  # noqa: BLE001
         pass
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import INSTALLED, PROGRAM_DIR, USER_DATA
+
+ROOT = USER_DATA
 CONFIG_FILE = ROOT / "config.json"
 PY = sys.executable
 
@@ -491,14 +493,17 @@ def send_wecom(text: str, cfg: dict, *, image_bytes=None, markdown=False) -> boo
 
 # ---------------------------------------------------------------- wechat ui
 def send_wechat(text: str, cfg: dict) -> bool:
+    if INSTALLED:
+        print('安装试用版未启用桌面微信渠道。', file=sys.stderr)
+        return False
     tmp = ROOT / "_notify_payload.txt"
     tmp.write_text(text, encoding="utf-8")
     env = dict(__import__("os").environ)
     env["PYTHONIOENCODING"] = "utf-8"
     r = subprocess.run(
-        [PY, str(ROOT / "wechat_send.py"), "--to", cfg.get("wechat_target", "文件传输助手"),
+        [PY, str(PROGRAM_DIR / "wechat_send.py"), "--to", cfg.get("wechat_target", "文件传输助手"),
          "--file", str(tmp)],
-        cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
+        cwd=str(PROGRAM_DIR), capture_output=True, text=True, encoding="utf-8",
         errors="replace", env=env,
     )
     print(r.stdout or "", end="", file=sys.stderr)
@@ -519,6 +524,9 @@ SENDERS = {
 def dispatch(text: str, channel: str, cfg: dict, audience: str = "class") -> bool:
     """发送。audience=personal 时自动套用 personal 段（群/标题/凭据都不共用）。"""
     channel = (channel or '').lower()
+    receipt = cfg.get('_delivery_receipt')
+    if receipt is not None:
+        receipt['deduped'] = False
     eff_cfg = cfg
     if audience == "personal":
         if channel != 'none' and not personal_ready(cfg)[0]:
@@ -578,23 +586,27 @@ def dispatch(text: str, channel: str, cfg: dict, audience: str = "class") -> boo
                     completed.add(r['part'])
             except (ValueError, KeyError, TypeError):
                 continue
+    transmitted = False
+
     def part(key, action):
+        nonlocal transmitted
         if key in completed:
             return True
         if not action():
             return False
+        transmitted = True
         with PART_LOG.open('a', encoding='utf-8') as stream:
             stream.write(json.dumps({'target':target,'bundle':bundle,'part':key,'ts':time.time()})+'\n')
         time.sleep(3.1)
         return True
-    if inline:
-        for n, chunk in enumerate(inline):
-            if not part(f'inline:{n}', lambda: send_wecom(chunk, eff_cfg, markdown=True)):
-                return False
-        return True
-    for n, chunk in enumerate(image_delivery.text_chunks(text)):
-        if not part(f'text:{n}', lambda: send_wecom(chunk, eff_cfg)):
+    chunks = inline or image_delivery.text_chunks(text)
+    kind = 'inline' if inline else 'text'
+    for n, chunk in enumerate(chunks):
+        send = (lambda: send_wecom(chunk, eff_cfg, markdown=True)) if inline else (lambda: send_wecom(chunk, eff_cfg))
+        if not part(f'{kind}:{n}', send):
             return False
+    if receipt is not None:
+        receipt['deduped'] = bool(chunks) and not transmitted
     return True
 
 

@@ -65,6 +65,87 @@
 | 3 · 真实更新链 | 从已安装 A 版在应用内自动获取 B 版，同时更新前台和私有后台。验证下载中断、签名错误、磁盘不足、更新碰到定时运行、重启失败与回退。检查已保存账号可用、手动作业、图片和发送台账完整，定时执行入口可解析，重复发送为零 |
 | 4 · 对外交付 | 在普通用户干净 Windows 环境从实际候选安装包验收，分别记录 Win10/11 结果。演练保留/清除数据卸载、重装，以及源码版与安装版并存。用隔离 fixture 和替身完成自动化。学校登录走专用测试账号或本人授权的真机交互。实发验证仅限测试群 |
 
-新会话可先列出仍向源码目录写入的模块，跟踪“完成引导”是否真的产生了当前账号的预览，以及在 WPF 关闭、定时任务独立运行的情况下验证更新互斥。既有 [部署与冲突用例](../../tests/test_local_settings.py)、[运行路径用例](../../tests/test_runtime_paths.py) 和 [定时任务用例](../../tests/test_schedule_control.py) 可作回归基线。安装、Windows 10 兼容性、签名发布与 A → B 自动更新均待实施实测。
+既有 [部署与冲突用例](../../tests/test_local_settings.py)、[运行路径用例](../../tests/test_runtime_paths.py) 和 [定时任务用例](../../tests/test_schedule_control.py) 可作回归基线。各阶段的本机验收结果见下方记录。
+
+### 第一阶段本机记录
+
+`0.1.0-trial.3` 使用 Velopack 1.2.161 打包。CPython 3.14.11 取自 Python 官方 Windows x64 NuGet 包，打包时排除随包 pip 和开发文件。Python 模块路径由 `python314._pth` 固定。Playwright、Pillow 及传递依赖使用锁定的本地 wheel，安装包构建过程中可从本地依赖完成还原和组装。[构建脚本](../../packaging/buildWindows.py) · [后端文件清单](../../packaging/backend-files.json) · [Python 依赖锁](../../packaging/requirements-win-x64.txt) · [Velopack 打包文档](https://docs.velopack.io/packaging/overview)
+
+默认程序目录为 `%LOCALAPPDATA%\BUCTHomeworkReminder.Desktop`，用户数据目录为同级 `%LOCALAPPDATA%\BUCTHomeworkReminder\UserData`。安装版后台使用独立的回环端口和实例标识。试用包的定时面板不接管源码版计划任务，桌面微信渠道留待完成随包依赖验证。
+
+Windows 11 25H2（26200）上的同版便携包验收覆盖中文安装路径、无开发工具的 PATH、端口冲突、自带 Python 和 Pythonw、Pillow 解码、Edge 离线页面、手动作业持久化、后台重启及与源码版共存。安装器约 128.4 MiB，便携包约 121.3 MiB，便携目录展开约 293.1 MiB。最终安装器在两个试装目录解包时均收到 Windows 的拒绝访问错误。前一候选包已通过安装钩子，随后因系统拒绝写入开始菜单和卸载注册表而退出。完整普通用户安装及 Windows 10 仍待独立环境验收。候选包未签名。
+
+复验脚本 `tests/windows_installer_smoke.ps1` 接收 `-Installer` 和新的 `-TrialDirectory`。使用便携 ZIP 时添加 `-PortableArchive`。测试的 Edge 页面不访问学校服务，测试数据写入试装目录。
+
+### 第二阶段首次使用记录
+
+安装版 WPF 首次打开时显示引导，也可以在主窗口点击「首次使用」续办。学校账号保存后依次验证登录、刷新课程、检索作业和在线测试，再按现有桌面规则补正文。缺少 Edge 时可以打开微软下载页，安装后点击「重新检测」。[Microsoft Edge 下载](https://explore.microsoft.com/en-us/edge/download)
+
+「稍后继续」保留后台任务和已完成步骤。关窗重开后显示同一任务的进度。课程检索不完整时显示需要重试的课程名称，预览失败时可直接重试预览。更换学校账号后从登录重新开始。默认检查未来 7 天，近期没有作业也会生成班级和个人两份本地预览。只有点击「开始使用」才记录完成。向导也提供查看推送设置的入口。
+
+隔离验收用真实 WPF 窗口及本地后台，覆盖缺 Edge、取消登录、关窗重开、同一任务续办、部分课程重试、两份可见的本地预览和显式完成。后端回归另覆盖课程刷新失败、旧检索结果、预览失败、空清单及账号更换。测试期间无真实群发送及计划任务注册。学校实际验证码、独立普通用户完整安装和 Windows 10 仍需真机走查。[桌面验收](../../tests/desktop_first_use.ps1) · [后端回归](../../tests/test_first_use.py)
+
+`0.1.0-trial.4` 的独立解压包和 Velopack 便携包均在 Windows 11 25H2（26200）上通过运行验证，覆盖中文路径、纯系统 PATH、首次打开向导、端口冲突时启动独立后台、手动作业持久化、自带 Python 和 Pythonw、Edge 离线页面及后台重启。复验脚本分别接受 `-StandaloneArchive -ExpectFirstUse` 和 `-PortableArchive -ExpectFirstUse`。[试用包验收脚本](../../tests/windows_installer_smoke.ps1)
+
+2026-12-12，管理员权限下完成 Velopack 1.2.161 打包。360 于 11:04 将未签名的 `Setup.exe` 以 `HEUR/QVM202.0.0251.Malware.Gen` 隔离，试装暂停。该安装器的 SHA-256 为 `13250f641193968082647a162c0862228e081e87285596b92505fef016e934e3`。`Setup.zip` 含同一安装器，作为本地核查样本。两个文件均暂停交付。
+
+静态核查确认安装器和启动器的机器代码与通过 NuGet 签名验证的 Velopack 模板一致。安装器中的完整包与同版 `.nupkg` 逐字节一致，包内 1,741 个应用文件与此前验收的构建目录一致。安装器的只读数据段变化对应嵌入包的偏移与长度，另有资源变化。静态核查不足以确认误报。该候选包的中文显示名另有编码错误，重新打包时需要纠正并复验签名与安装。[Velopack 签名说明](https://docs.velopack.io/packaging/signing) · [360 官方申诉入口](https://fuwu.360.cn/shensu)
+
+同日按离线构建流程重新生成 `0.1.0-trial.5`。发布元数据和启动器文件名中的「每周作业提醒」均已核对。Velopack 和 .NET 依赖的 NuGet 签名通过验证，CPython 包的 SHA-256 与构建锁定值一致。新安装器和启动器的机器代码与官方模板一致，安装器、便携包和构建目录的 1,741 个应用文件一致。`Setup.exe` 未签名，SHA-256 为 `f1cd3b46611550b768fc7fb345eb539acb551d4cf1888e07958bf80f586842f7`。
+
+用户确认 360 放行后，在 Windows 11 25H2（26200）试装。安装器起初沿用了管理员打包目录的 NTFS 权限。恢复该安装器对发布目录的权限继承后，SHA-256 保持一致，普通用户可以启动 Setup。普通用户试装完成解包和安装钩子，写入开始菜单快捷方式和卸载注册表时收到拒绝访问。复用该次解包结果以普通权限运行，首次使用引导、随包 Python 和 Edge、手动作业持久化及后台重启全部通过。管理员权限下在新的试装目录完成整套安装和运行验收，系统卸载项已核对指向该试装目录。普通用户完整安装仍待独立环境验收。复验解包后的程序可使用 `-ReuseExtraction -ExpectFirstUse`。[验收脚本](../../tests/windows_installer_smoke.ps1)
+
+拒绝访问复查使用同一 SHA-256 的 `trial.5`。受限执行环境无法以写入权限打开试装快捷方式和卸载项。经授权的普通 Windows 进程可以请求开始菜单目录的创建文件权限、卸载父键的创建子键权限和试装卸载项的写入权限。保留用户原生环境直接启动 Setup 后，确认安装器没有提权，解包与安装钩子成功，但 Setup 自身保存快捷方式和写注册表仍分别返回 `0x80070005` 和系统错误 `5`。资源管理器启动试装在限时内未生成安装日志。现有记录尚未定位拒绝 Setup 写入的组件，普通用户完整试装仍未通过。[Velopack 的每用户安装说明](https://docs.velopack.io/packaging/operating-systems/windows)
+
+### 12 月 13 日安装修复与验收方案
+
+1. **诊断分阶段留证。** 完整 Setup 试装开启详细日志并产生 `setup-diagnostics.json`。分别记录启动、解包、安装钩子、快捷方式写入、卸载项写入及最终退出码。两个系统入口都必须指向本次试装目录，才能继续验证桌面和后台。使用原 `trial.5` 重现了退出码 `1`，解包与钩子成功，两个系统入口仍指向旧试装。Velopack 1.2.161 源码确认卸载项写入 `HKCU`。普通用户进程可以用完整权限打开该卸载父键。系统跟踪的管理员提示被取消，尚无法确定 Setup 中被拒的具体系统调用。[试装脚本](../../tests/windows_installer_smoke.ps1) · [Velopack 注册表实现](https://raw.githubusercontent.com/velopack/velopack/1.2.161/src/bins/src/windows/registry.rs)
+2. **修复发布目录的文件继承。** Velopack 先在打包临时目录生成产物，再按原字节复制为发布目录中的新文件。新文件继承父目录权限，生成校验清单后再发布整套文件。所选安装器缺失时不会发布。文件身份、校验清单和候选包缺失回归通过。Windows 上另以受保护 ACL 的测试文件验证了发布文件继承权限且 SHA-256 一致。[构建脚本](../../packaging/buildWindows.py) · [打包回归](../../tests/test_windows_packaging.py)
+3. **验证每用户 MSI 作为备选。** `--per-user-msi` 使用 Velopack 的 `PerUser` 模式，同时保留同版 Setup。构建后核对安装上下文和校验值，再用普通 Windows 账户在隔离目录安装。验收包含开始菜单、卸载项、首次使用、后台独立性和本地数据，应用内更新及卸载另需真机复验。两次普通打包在复制 `vcruntime140.dll` 时被 Windows 拒绝，后续管理员打包提示被取消。`trial.6` 尚未生成 MSI，试装待打包后继续。[Velopack 安装器说明](https://docs.velopack.io/packaging/installer)
+
+### 12 月 15 日每用户 MSI 试装
+
+获批后以管理员权限重新编译并打包 `trial.6`，随后用同一已编译目录直接启动 Velopack 复验。两次都在 Velopack 预处理复制 `python/vcruntime140.dll` 时收到拒绝访问，`trial.6` 发布目录未生成。DLL 的 Microsoft 签名有效。普通用户进程用 .NET 将同一文件复制到独立的同层级中文路径，复制与 SHA-256 核对均成功。
+
+从此前已放行的 `trial.5` Setup 读取内嵌完整包，并核对二者的 SHA-256。用 Velopack 1.2.161 自带的 MSI 构建器，以原样应用文件生成独立试装样本。MSI 声明每用户安装、无需提权，并支持传入独立安装目录。样本未签名，SHA-256 为 `b0f8e0e5eda91f351c51462b569ac3a2b0624893de907642426bc49e2c9cc86f`。
+
+普通用户执行样本时，Windows Installer 在写入 `current/python/vcruntime140.dll` 报错 `1310`，退出码为 `1603`。已核对回滚后没有本次试装的程序文件、开始菜单快捷方式或卸载项。所查 Windows Defender、代码完整性和 AppLocker 日志没有对应记录，尚未定位拒绝写入的组件。系统级跟踪应以这次可复现的 DLL 写入为目标。普通用户完整安装仍未通过。[MSI 试装诊断](../../tests/artifacts/installer-trial5-msi-b975b1855fbe4d76abe68411e9148c2c/msi-diagnostics.json) · [Windows Installer 错误说明](https://learn.microsoft.com/en-us/windows/win32/msi/windows-installer-error-messages)
+
+### 文件跟踪与 `trial.6` 普通用户试装
+
+Windows 文件跟踪的采集进程以管理员权限运行，Velopack 复现进程保持普通权限。首轮跟踪丢失了部分记录。随后按进程 ID 复验，找到了目标 DLL 的 9 次打开或创建操作，返回状态均为 `0x00000000`。这次没有复现此前的拒绝访问，现有证据无法确认哪一组件造成了早先的拒绝。[DLL 跟踪摘要](../../packaging/.work/installer-diagnosis-617b0fe8/dll-pid-trace-c0a7f3ba/dll-events.json)
+
+Velopack 在限时内未结束，但其临时目录中的 `trial.6` MSI 已可读取并通过每用户安装标志、文件表和内容校验。试装 MSI 未签名，SHA-256 为 `0c9e4aa3ef864d0d318629bca683c9d3022a8d8ef1c2a1803f2350ac92b5cf95`。它在 Windows 11 25H2（26200）的普通用户会话中安装成功，退出码为 `0`。开始菜单快捷方式、应用卸载项和 Windows Installer 的当前用户产品登记均已核对。已安装 `vcruntime140.dll` 的 SHA-256 与原文件一致。首次使用向导、随包 Python 和 Edge、本地作业持久化及后台重启通过运行验收。试装条目暂留在本机并指向隔离目录，`trial.6` 尚未成为正式发布目录，也尚未验收安装版更新和卸载流程。[普通用户 MSI 诊断](../../tests/artifacts/installer-trial6-msi-c73e7b3817804439b06ebd02150ea9bc/msi-diagnostics.json)
 
 原登录与部署优化留下三项实机验收：在另一台 Windows 电脑从零安装并核对课程初始化，测试新录入账号实际遇到的验证码，复测源码版后台更新后能否自动恢复。最后一项曾出现旧进程退出后服务未恢复的情况，可用独立进程演练与安装版更新一并验证。[原始记录](../history/登录与部署优化.md)
+
+### 第三阶段 · 签名检查和下载
+
+安装版启动后自动检查，每 30 分钟重试。管理与设置的后台维护页显示当前版本、已下载版本和最近检查失败原因，并支持手动检查。客户端从随包配置指定的 HTTPS 目录读取索引和签名，拒绝重定向，并用发布公钥校验索引。下载先写入隔离的临时文件，核对产品、版本、频道、架构、包大小及 SHA-256 后移入用户数据下的更新缓存。离线重开会重新验证缓存，缺少发布配置时不发出请求。[更新检查](../../desktop/HomeworkReminder.Desktop/InstalledUpdates.cs) · [下载校验](../../desktop/HomeworkReminder.Desktop/AppUpdateFeed.cs)
+
+构建时用 `--update-feed` 和 `--update-public-key` 指定固定发布目录及 RSA 公钥。PowerShell 发布脚本接受已有 RSA 签名对象，把同一版本的 Velopack 完整包、`update.json` 和独立的 RSA-PSS/SHA-256 签名写入一个新目录。发布时完整包应先可用，再公开索引和签名。生产发布地址和发布者公钥尚待配置。[构建选项](../../packaging/buildWindows.py) · [发布索引脚本](../../packaging/New-WindowsUpdateFeed.ps1) · [回环 HTTPS 验收](../../tests/windows_update_feed.ps1)
+
+Windows 11 本机隔离验收以 `0.1.0-trial.5` 作为检查端的当前版本，用临时发布密钥签署索引，经回环 HTTPS 下载真实 `0.1.0-trial.6` 完整包。下载大小为 127,161,017 字节，SHA-256 与原包一致。回归覆盖签名错误、下载中断、取消、磁盘不足、同版本变包和缓存损坏。新版普通用户 WPF 的更新状态可见，本地手动作业和随包后台通过既有重启冒烟。[更新回归](../../tests/windows_updates/Program.cs) · [安装冒烟](../../tests/windows_installer_smoke.ps1)
+
+### 第三阶段 · 同卷切换和回退
+
+维护页的「重启安装更新」启动随包的单文件更新程序。新版先由 Velopack 展开到安装盘上的独立目录，更新程序核对签名索引、完整包摘要、版本和展开后的程序文件。原桌面和后台在准备期间继续运行。准备通过后，更新程序获取维护锁，让后台和桌面正常退出，并生成一致的 SQLite 快照。已经安装的 Python 分别处理切换前的准备和切换后的检查，独立更新程序负责目录操作。 [Windows 更新器参数](https://docs.velopack.io/reference/cli/content/update-windows) · [单文件部署说明](https://learn.microsoft.com/en-us/dotnet/core/deploying/single-file/)
+
+更新程序在事务中记录准备、旧版保留、新版检查及结果，以同卷目录改名保留旧版。新版在独立数据副本上检查桌面启动、后台握手和作业列表。失败时恢复旧目录并记录该候选版本；更新进程中断后，可从该次更新目录运行 Recover.cmd 读取事务并恢复。 [切换事务](../../desktop/HomeworkReminder.UpdateWorker/Transaction.cs) · [阶段检查](../../data/update_worker.py) · [Windows 切换和回退验收](../../tests/windows_update_switch.ps1)
+
+拆分运行库前的 Windows 隔离测试通过了单文件更新程序启动自检与切换中断恢复。完整包展开报 Windows 错误 5。360 的记录对应 Velopack 在暂存目录创建随包 Python 的 `vcruntime140.dll`，归类为关键 DLL 文件创建行为。核对该 ZIP 条目与原安装目录的 SHA-256 一致，原文件的微软数字签名有效。[当时的展开日志](../../tests/artifacts/switch-e6c9a7e5e5fb/Profile/BUCTHomeworkReminder/UserData/updates/bb2e413693994fef9a378a5f142787a1/velopack.log)
+
+完整离线安装包继续提供私有 Python 和依赖。使用构建脚本的 `--update-only` 生成应用更新包，输出到 `packaging/releases/updates/<version>/`，供发布签名脚本使用。Windows 更新程序在展开前核对 Python 发行包、依赖锁及模块路径设置对应的运行库标识。同一个安装首次成功切换时，将私有运行库同卷改名到版本化的安装子目录，后续版本复用它。运行库版本需要改变时，通过对应的完整离线安装包更新。应用更新需从包含这个更新程序和运行库标识的安装版开始。[打包脚本](../../packaging/buildWindows.py) · [更新包发布脚本](../../packaging/New-WindowsUpdateFeed.ps1)
+
+同机隔离验收中，用具备新版更新器的 `trial.6` 基线成功安装了正式构建脚本生成的 `trial.8` 应用更新包。原 `vcruntime140.dll` 和旧版桌面的文件标识保持一致，手动作业、图片和推送台账通过核对。[成功切换事务](../../tests/artifacts/switch-8cd17820c89e/Profile/BUCTHomeworkReminder/UserData/updates/afc45b90d96b448c883006622183f333/transaction.json)
+
+已有独立运行库的基线也成功升级，事务跳过了运行库迁移。候选后台故障触发的自动回退和模拟迁移后中断时的独立恢复均完成，原 VC DLL 文件标识与本地数据校验一致。`trial.8` 更新包另通过临时发布签名及本机 HTTPS 下载校验。[复用事务](../../tests/artifacts/switch-e249d38f3f50/Profile/BUCTHomeworkReminder/UserData/updates/97f7096e69c5401e9bd1a003101f6de8/transaction.json) · [自动回退](../../tests/artifacts/switch-c8eb6ce35397/Profile/BUCTHomeworkReminder/UserData/updates/19e61e9cf5514e00b56a12a8a28f8acd/transaction.json) · [中断恢复](../../tests/artifacts/switch-d28885663a38/Profile/BUCTHomeworkReminder/UserData/updates/dbda581872534f8898fdf87d1e471a1f/transaction.json)
+
+### Beta 发布前待办
+
+- [ ] **成品无干预安装。** 用干净的普通 Windows 账号，保持 360 开启，全程无需管理员权限、手动放行或白名单。Setup 与 MSI 若均交付，则分开验收。各自记录安装、首次启动、后台握手、作业列表及注册信息。当前没有可用的干净账户，本机既有安装登记保留。
+- [ ] 在实际安装版复验应用内升级、正常卸载、保留数据重装，以及驻留后台与缓存的清理。
+- [ ] 核对实际交付产物的 Authenticode 和 SHA-256。若 360 拦截，保留进程、目标、时间和发布文件证据，经授权再决定是否通过官方渠道复核。
+- [ ] 在计划支持的 Windows 10 版本重复对应验收。
+
+2026-12-22 的构建机 360 拦截、手动放行、成品待验、应用更新和事务清理结果已分别记录。[Windows 桌面版 Beta 验收报告](Windows桌面版Beta验收报告.md)

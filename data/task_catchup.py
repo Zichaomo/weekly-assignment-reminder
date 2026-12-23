@@ -40,7 +40,9 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import PROGRAM_DIR, USER_DATA
+
+ROOT = USER_DATA
 for _s in (sys.stdout, sys.stderr):
     try:
         _s.reconfigure(encoding="utf-8", errors="replace")
@@ -225,7 +227,7 @@ def main() -> int:
 
     # ---- 补推：复用第一部分的运行器，业务逻辑一行不重复 ----
     t0 = time.time()
-    cmd = [sys.executable, str(ROOT / "task_run.py"),
+    cmd = [sys.executable, str(PROGRAM_DIR / "task_run.py"),
            "--wecom", args.wecom, "--days", str(args.days),
            "--kind", "catchup"]
     log_line("[补推检测] 开始补推 → " + " ".join(cmd))

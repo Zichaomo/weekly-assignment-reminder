@@ -316,6 +316,70 @@ class DailyWorkflows(IsolatedCase):
         self.assertIn('模拟代理连接失败', summary['error'])
         self.assertTrue(any('模拟代理连接失败' in event['message'] for event in run_history.events('publish-error')))
 
+    def test_desktop_publish_rechecks_the_confirmed_content_and_targets_before_delivery(self):
+        cfg = {'channel': 'wecom', 'wecom_webhook': 'https://unit.invalid/class',
+               'personal': {'enabled': True, 'channel': 'wecom', 'wecom_webhook': 'https://unit.invalid/personal'}}
+        with patch.object(notify, 'load_config', return_value=cfg), \
+             patch.object(notify, 'dispatch', return_value=True) as deliver, \
+             patch.object(notify, 'log_push'), patch.object(notify, 'recent_duplicate', return_value=None):
+            preview = server.run_task('preview', {'days': 7})
+            revision = preview['publish_revision']
+            self.assertRegex(revision, r'^[0-9a-f]{64}$')
+            self.assertEqual(preview['audiences'], {'class_channel': 'wecom', 'personal_channel': 'wecom'})
+            cfg['personal']['wecom_webhook'] = 'https://unit.invalid/changed'
+            changed = server.run_task('publish', {'days': 7, 'expected_preview_revision': revision})
+            self.assertFalse(changed['ok'])
+            self.assertIn('重新预览', changed['error'])
+            deliver.assert_not_called()
+
+            cfg['personal']['wecom_webhook'] = 'https://unit.invalid/personal'
+            manual_call({'action': 'add', 'course': '通知', 'title': '临时任务',
+                         'deadline': (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')})
+            changed = server.run_task('publish', {'days': 7, 'expected_preview_revision': revision})
+            self.assertFalse(changed['ok'])
+            deliver.assert_not_called()
+
+            fresh = server.run_task('preview', {'days': 7})
+            deliver.side_effect = [True, False]
+            mixed = server.run_task('publish', {'days': 7, 'expected_preview_revision': fresh['publish_revision']})
+            self.assertEqual(mixed['class_delivery']['status'], 'sent')
+            self.assertEqual(mixed['personal_delivery']['status'], 'failed')
+            self.assertEqual(server._task_status(mixed), 'partial')
+
+    def test_desktop_publish_distinguishes_dedupe_from_local_no_send(self):
+        cfg = {'channel': 'none'}
+        with patch.object(notify, 'load_config', return_value=cfg), \
+             patch.object(notify, 'dispatch', return_value=True), patch.object(notify, 'log_push'), \
+             patch.object(notify, 'recent_duplicate', return_value=None) as duplicate:
+            local = hub.run_publish(7, False, None)
+            self.assertEqual(local['class_delivery']['status'], 'skipped')
+            self.assertEqual(local['personal_delivery']['status'], 'skipped')
+            cfg['channel'] = 'wecom'
+            duplicate.return_value = {'time': 'fixture'}
+            again = hub.run_publish(7, False, None)
+            self.assertEqual(again['class_delivery']['status'], 'deduped')
+
+    def test_desktop_scan_batches_missing_bodies_inside_the_backend_task(self):
+        future = (datetime.now() + timedelta(days=1)).strftime('%Y-%m-%d %H:%M')
+        rows = [{'source': '平台', 'kind': 'homework', 'item_key': f'body-{i}', 'deadline': future}
+                for i in range(13)]
+        rows += [{'source': '手动', 'item_key': 'manual:1', 'deadline': future},
+                 {'source': '平台', 'kind': 'test', 'item_key': 'quiz', 'deadline': future},
+                 {'source': '平台', 'kind': 'homework', 'item_key': 'cached', 'deadline': future, 'content_ready': True}]
+        result = {'ok': True, 'rows': rows, 'warnings': {}, 'cache': {'publishable': True}}
+        def list_result(*args, **kwargs):
+            print(json.dumps(result, ensure_ascii=False))
+        with patch.object(hub, 'run_list', side_effect=list_result), \
+             patch.object(hub, 'run_content', return_value={'ok': True, 'updated': 1, 'failed': 0}) as body:
+            finished = server.run_task('fetch', {'days': 7, 'desktop_auto_content': True})
+            self.assertEqual([call.kwargs['item_keys'] for call in body.call_args_list],
+                             [[f'body-{i}' for i in range(12)], ['body-12']])
+            self.assertEqual(finished['content_followup']['requested'], 13)
+            result['warnings'] = {'failed_courses': ['某课程']}
+            body.reset_mock()
+            server.run_task('fetch', {'days': 7, 'desktop_auto_content': True})
+            body.assert_not_called()
+
     def test_known_expired_session_skips_redundant_check(self):
         from types import SimpleNamespace
         with patch.object(weekly.subprocess,'run',return_value=SimpleNamespace(returncode=0)) as run:

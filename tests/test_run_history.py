@@ -149,15 +149,17 @@ print('{"ok":true}')
                 run_history.current_task.reset(token)
                 ready.set()
         env = {**weekly.UTF8_ENV, **self.env, 'PYTHONPATH': str(Path(run_history.__file__).parent)}
-        with patch.object(weekly, 'ROOT', self.root), patch.object(weekly, 'UTF8_ENV', env):
+        with patch.object(weekly, 'PROGRAM_DIR', self.root), patch.object(weekly, 'UTF8_ENV', env):
             worker = threading.Thread(target=child)
             worker.start()
             deadline = time.monotonic()+3
             while not run_history.events('child') and time.monotonic() < deadline:
                 time.sleep(.01)
-            self.assertEqual(run_history.events('child')[0]['message'], '正在读取模拟课程')
-            self.assertFalse(ready.is_set(), 'progress must be available before the child exits')
-            worker.join(4)
+            try:
+                self.assertEqual(run_history.events('child')[0]['message'], '正在读取模拟课程')
+                self.assertFalse(ready.is_set(), 'progress must be available before the child exits')
+            finally:
+                worker.join(4)
             self.assertTrue(ready.is_set())
 
     def test_history_survives_memory_reset_and_is_account_scoped(self):

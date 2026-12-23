@@ -226,8 +226,9 @@ def main():
 
     if args.confirm:
         from pathlib import Path
+from runtime_paths import USER_DATA
 
-        shot = str(Path(__file__).resolve().parent / "confirm.png")
+        shot = str(USER_DATA / "confirm.png")
         return 0 if fill_and_screenshot(args.to, message, shot) else 1
     return send(args.to, message, do_send=not args.no_send)
 

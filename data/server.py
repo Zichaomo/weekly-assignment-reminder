@@ -8,8 +8,8 @@
   - 长任务（检索/发布/取正文/刷新课程表）放后台线程，前端轮询进度
   - 列表与正文以 SQLite 缓存为主路径；冷打开不访问学校平台
 
-用法：双击 console.bat（或手动 `python server.py`），浏览器打开 http://127.0.0.1:8277
-端口被占用时直接退出（视为已有实例在跑，console.bat 会继续打开浏览器）。
+用法：双击 console.bat 启动桌面控制台，或通过 console_web.bat 打开网页。
+也可手动运行 `python server.py`，浏览器打开 http://127.0.0.1:8277。
 """
 import argparse
 import hashlib
@@ -25,13 +25,23 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse, parse_qs, unquote, urlsplit
 
-ROOT = Path(__file__).resolve().parent
+from runtime_paths import PROGRAM_DIR, PYTHON_COMMAND, USER_DATA, prepare_user_data
+
+ROOT = PROGRAM_DIR
 sys.path.insert(0, str(ROOT))
+prepare_user_data()
+
+if __name__ == '__main__' and '--background' in sys.argv[1:]:
+    try:
+        sys.stdout = sys.stderr = (USER_DATA / 'server_console.log').open('a', encoding='utf-8', buffering=1)
+    except OSError as error:
+        print(f'后台启动日志不可用：{error}', file=sys.stderr)
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -46,12 +56,16 @@ import content_pipeline  # noqa: E402
 import console_runtime
 import schedule_status
 import schedule_control
+import first_use
 import course_rules
 import run_history
 import local_settings
 from platform_lock import FetchLock, LockTimeout
+from runtime_paths import INSTALLED as UPDATE_INSTALLED, USER_DATA as UPDATE_USER_DATA
+from update_worker import active_path
 
 LIFECYCLE_LOCK = threading.RLock()
+MANUAL_LOCK = threading.Lock()
 _RESTARTING = False
 
 PORT = int(os.environ.get("HOMEWORK_CONSOLE_PORT", "8277"))
@@ -152,14 +166,19 @@ def run_task(op, params):
     """长任务统一入口，全部走 hub.py 既有函数，串行执行。"""
     if op == "fetch":
         days = 9999 if params.get("all") else int(params.get("days", 7))
-        return capture_json(
+        result = capture_json(
             hub.run_list, days, True, False, False, False,
             no_tests=not params.get("tests", True),
             include_expired=bool(params.get("all")), lids=params.get("lids") or None,
             scan_id=params.get("_task_id"))
+        if params.get('desktop_auto_content') is True and not params.get('lids'):
+            finish_desktop_scan(result, int(params.get('days', 7)))
+        return result
 
     if op in ("preview", "publish"):
         days = int(params.get("days", 7))
+        if op == 'publish' and 'expected_preview_revision' in params:
+            return hub.run_publish(days, False, None, expected_preview_revision=params['expected_preview_revision'])
         return hub.run_publish(days, op == "preview", None)
     if op == "content":
         return hub.run_content(
@@ -175,7 +194,7 @@ def run_task(op, params):
                 local_settings.mark_courses_refreshed()
         return result
     if op in ('login', 'check-login'):
-        command = [sys.executable, str(ROOT / 'login.py')]
+        command = [*PYTHON_COMMAND, str(ROOT / 'login.py')]
         command += ['--check'] if op == 'check-login' else ['--auto']
         try:
             result = subprocess.run(command, cwd=ROOT, capture_output=True,
@@ -191,14 +210,55 @@ def run_task(op, params):
     return {"ok": False, "error": f"未知任务：{op}"}
 
 
+def finish_desktop_scan(result, days):
+    warnings = result.get('warnings') or {}
+    coverage = result.get('cache') or {}
+    if not result.get('ok') or warnings.get('failed_courses') or coverage.get('missing_courses') or coverage.get('failed_courses'):
+        return
+    from weekly import parse_deadline
+
+    now = datetime.now()
+    end = now + timedelta(days=max(1, min(30, days)))
+    keys = []
+    for row in result.get('rows', []):
+        if row.get('source') == '手动' or row.get('kind') == 'test' or not row.get('item_key'):
+            continue
+        due = parse_deadline(row.get('deadline', ''))
+        if due and now <= due <= end and (not row.get('content_ready') or row.get('content_stale') or row.get('content_error')):
+            keys.append(row['item_key'])
+    keys = list(dict.fromkeys(keys))
+    deadline = time.monotonic() + 180
+    stats = {'requested': len(keys), 'attempted': 0, 'failed': 0}
+    for offset in range(0, min(len(keys), 2400), 12):
+        if time.monotonic() >= deadline:
+            break
+        batch = keys[offset:offset + 12]
+        run_history.emit(f'正在补齐正文 · 已尝试 {offset}/{len(keys)} 条')
+        reply = hub.run_content(item_keys=batch, limit=12)
+        stats['attempted'] += len(batch)
+        stats['failed'] += reply.get('failed') or (0 if reply.get('ok') else len(batch))
+        if not reply.get('ok') and reply.get('error_code') == 'auth_required':
+            break
+    if keys:
+        result['content_followup'] = stats
+        if stats['failed'] or stats['attempted'] < stats['requested']:
+            result['partial'] = True
+
+
 def _task_signature(op, params):
     norm = {}
     if op == "fetch":
         norm = {"days": int(params.get("days", 7)), "all": bool(params.get("all")),
                 "tests": bool(params.get("tests", True)),
                 "lids": sorted(str(x) for x in (params.get("lids") or []))}
+        if params.get('desktop_auto_content') is True:
+            norm['desktop_auto_content'] = True
     elif op in ("preview", "publish"):
         norm = {"days": int(params.get("days", 7))}
+        if op == 'publish' and 'expected_preview_revision' in params:
+            norm['expected_preview_revision'] = params['expected_preview_revision']
+            if params.get('client_request_id'):
+                norm['client_request_id'] = params['client_request_id']
     elif op == "content":
         norm = {"item_keys": sorted(str(x) for x in (params.get("item_keys") or [])),
                 "hwtids": sorted(str(x) for x in (params.get("hwtids") or [])),
@@ -212,11 +272,12 @@ def _task_signature(op, params):
 def _task_status(result):
     if not isinstance(result, dict):
         return "error"
+    if result.get('partial'):
+        return 'partial'
     if result.get("ok"):
         cov = result.get("coverage") or result.get("cache") or {}
         failed_courses = (result.get("warnings") or {}).get("failed_courses")
-        if ((cov and not cov.get("publishable")) or result.get("failed")
-                or result.get("partial") or failed_courses):
+        if ((cov and not cov.get("publishable")) or result.get("failed") or failed_courses):
             return "partial"
         return "done"
     if result.get("failed") or result.get("cache_blocked"):
@@ -233,7 +294,7 @@ def _task_worker(task_id, op, params):
         cache_store.update_task(task_id, "running",
                                 scan_id=(task_id if op == "fetch" else None))
         run_history.emit('开始执行')
-        result = run_task(op, params)
+        result = first_use.run(params['_owner'], task_id, run_task) if op == 'first-use' else run_task(op, params)
         status = _task_status(result)
         error = (result.get("error") if isinstance(result, dict) else None)
     except Exception as e:  # noqa: BLE001
@@ -251,7 +312,8 @@ def _task_worker(task_id, op, params):
                                     "error": run_history.redact(error),
                                     **{key: result[key] for key in (
                                         'elapsed_sec', 'timing', 'platform_count', 'manual_count',
-                                        'requested', 'updated', 'failed', 'sent', 'deduped')
+                                        'requested', 'updated', 'failed', 'sent', 'deduped',
+                                        'class_delivery', 'personal_delivery', 'content_followup')
                                        if isinstance(result, dict) and key in result}},
                                 scan_id=scan_id)
     except Exception:  # noqa: BLE001
@@ -268,11 +330,33 @@ def submit_task(op, params):
         return _submit_task(op, params)
 
 
-def _submit_task(op, params):
-    task_id = uuid.uuid4().hex[:12]
+def start_first_use():
+    with LIFECYCLE_LOCK:
+        state = first_use.status()
+        if state['active'] or state['stage'] in ('ready', 'complete'):
+            return state
+        if _RESTARTING or runtime_busy():
+            raise ValueError('后台正在处理其他任务，请稍后继续首次使用。')
+        task_id = uuid.uuid4().hex[:12]
+        owner = first_use.prepare(task_id)
+        _submit_task('first-use', {'_owner': owner}, task_id=task_id)
+        return first_use.status()
+
+
+def _submit_task(op, params, *, task_id=None):
     params = dict(params or {})
-    params["_task_id"] = task_id
     signature = _task_signature(op, params)
+    request_id = params.get('client_request_id') if op == 'publish' else None
+    if request_id:
+        task_id = cache_store.version_hash([cache_store.account_scope(), 'publish', request_id])[:24]
+        existing = cache_store.task_record(task_id)
+        if existing:
+            if existing['signature'] != signature:
+                raise ValueError('发布请求与原确认内容不一致，请重新预览')
+            return task_id, True
+    else:
+        task_id = task_id or uuid.uuid4().hex[:12]
+    params["_task_id"] = task_id
     task_id, deduped = cache_store.register_task(task_id, signature, op, params)
     if deduped:
         return task_id, True
@@ -323,11 +407,19 @@ def run_history_snapshot(limit=50, before=None):
         except ValueError:
             summary = {'error': '执行进程已退出，任务中断'}
         allowed = ('error','elapsed_sec','timing','platform_count','manual_count',
-                   'requested','updated','failed','sent','deduped')
+                   'requested','updated','failed','sent','deduped','class_delivery','personal_delivery','content_followup')
         summary = {key: summary[key] for key in allowed if isinstance(summary, dict) and key in summary}
         if 'error' in summary:
             summary['error'] = run_history.redact(summary['error'])
+        try:
+            params = json.loads(row['params_json'] or '{}')
+        except ValueError:
+            params = {}
+        request_id = params.get('client_request_id') if isinstance(params, dict) else None
+        if not isinstance(request_id, str) or not re.fullmatch(r'[0-9a-f]{32}', request_id):
+            request_id = None
         return {'task_id': row['task_id'], 'op': row['op'], 'status': row['status'],
+                'client_request_id': request_id,
                 'created_at': row['created_at'], 'started_at': row['started_at'],
                 'finished_at': row['finished_at'],
                 'elapsed_sec': round(max(0, (row['finished_at'] or time.time())-(row['started_at'] or row['created_at'])), 1),
@@ -467,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     # ---- 异常日志（定位"连接被关闭"这类问题）
-    LOG_FILE = ROOT / "server_error.log"
+    LOG_FILE = USER_DATA / "server_error.log"
 
     def _log_exc(self, where):
         import traceback
@@ -497,6 +589,12 @@ class Handler(BaseHTTPRequestHandler):
         settings_reads = {'/api/settings/account': local_settings.account_status,
                           '/api/settings/wecom': local_settings.wecom_status,
                           '/api/setup': local_settings.setup_status}
+        if path == '/api/first-use':
+            if not local_settings.INSTALLED:
+                return self._send(404, {'ok': False, 'error': '首次使用引导仅用于安装版。'})
+            if not self._settings_origin_allowed():
+                return self._send(403, {'ok': False, 'error': '请从本机应用访问首次使用引导。'})
+            return self._send(200, {'ok': True, **first_use.status()})
         if path in settings_reads:
             if not self._settings_origin_allowed():
                 return self._send(403, {'ok': False, 'error': '请从本机控制台访问设置'})
@@ -668,6 +766,11 @@ class Handler(BaseHTTPRequestHandler):
     # ---- POST
     def do_POST(self):
         try:
+            if UPDATE_INSTALLED:
+                with LIFECYCLE_LOCK:
+                    if active_path(UPDATE_USER_DATA).exists() and urlparse(self.path).path != '/api/shutdown':
+                        return self._send(409, {'ok': False, 'error': '应用正在更新，请稍后再试。'})
+                    return self._do_POST()
             return self._do_POST()
         except Exception as exc:  # noqa: BLE001
             self._log_exc("POST")
@@ -695,6 +798,20 @@ class Handler(BaseHTTPRequestHandler):
                            '/api/settings/wecom': local_settings.save_wecom,
                            '/api/settings/python': local_settings.save_python,
                            '/api/setup': local_settings.complete_setup}
+        if u.path == '/api/first-use':
+            if not local_settings.INSTALLED:
+                return self._send(404, {'ok': False, 'error': '首次使用引导仅用于安装版。'})
+            if not self._settings_origin_allowed(mutation=True):
+                return self._send(403, {'ok': False, 'error': '请从本机应用操作首次使用引导。'})
+            action = p.get('action')
+            if action == 'start':
+                return self._send(200, {'ok': True, **start_first_use()})
+            if action == 'complete':
+                with LIFECYCLE_LOCK:
+                    if _RESTARTING:
+                        raise ValueError('后台正在更新，请稍后重试。')
+                    return self._send(200, {'ok': True, **first_use.complete()})
+            raise ValueError('未知首次使用操作。')
         if u.path in settings_writes:
             if not self._settings_origin_allowed(mutation=True):
                 return self._send(403, {'ok': False, 'error': '请从本机控制台保存设置'})
@@ -761,6 +878,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._settings_origin_allowed(mutation=True):
                     return self._send(403, {'ok': False, 'error': '请从本机控制台执行登录'})
                 p = {}
+            if op == 'publish' and 'expected_preview_revision' in p:
+                revision = p['expected_preview_revision']
+                if not self._settings_origin_allowed(mutation=True):
+                    return self._send(403, {'ok': False, 'error': '请从本机控制台发布提醒'})
+                if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{64}', revision):
+                    return self._send(400, {'ok': False, 'error': '预览版本无效，请重新预览'})
+            if 'client_request_id' in p and (op != 'publish' or 'expected_preview_revision' not in p or
+                    not isinstance(p['client_request_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', p['client_request_id'])):
+                return self._send(400, {'ok': False, 'error': '发布请求编号无效'})
             keys = p.get("item_keys") or []
             ids = p.get("hwtids") or []
             if not isinstance(keys, list) or not isinstance(ids, list) \
@@ -833,7 +959,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, **res})
 
         if u.path == "/api/manual":
-            return self._send(200, manual_action(p.get("action", ""), p))
+            with MANUAL_LOCK:
+                result = manual_action(p.get("action", ""), p)
+            return self._send(200, result)
 
         if u.path == "/api/blacklist":
             kind = p.get("kind", "course")
@@ -867,10 +995,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
 
         if u.path == "/api/shutdown":
-            self._send(200, {"ok": True})
-            # 线程池的执行线程是非守护线程，server.shutdown() 之后进程仍退不掉；
-            # 延时硬退出即可——本地工具进程，没有需要收尾的状态
-            threading.Timer(0.6, os._exit, args=(0,)).start()
+            if not self._settings_origin_allowed(mutation=True):
+                return self._send(403, {'ok': False, 'error': '请从本机控制台停止后台'})
+            with LIFECYCLE_LOCK:
+                if 'expected_pid' in p and p['expected_pid'] != os.getpid():
+                    return self._send(409, {'ok': False, 'error': '后台进程已变化，请刷新后再停止'})
+                if _RESTARTING or runtime_busy():
+                    return self._send(409, {'ok': False, 'error': '仍有任务运行或排队，请完成后再停止'})
+                _RESTARTING = True
+                self._send(200, {'ok': True})
+                threading.Timer(0.6, os._exit, args=(0,)).start()
             return
 
         return self._send(404, {"ok": False, "error": "not found"})
@@ -926,9 +1060,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--watch-pid", type=int, default=0,
                     help="守护该进程：它退出时本服务自动退出（传 Edge 的 PID）")
+    ap.add_argument("--background", action="store_true",
+                    help="将后台启动输出写入 server_console.log")
     args = ap.parse_args()
 
-    # 端口已被占用 = 已有实例在跑，安静退出（console.bat 会继续打开浏览器）
+    if UPDATE_INSTALLED and active_path(UPDATE_USER_DATA).exists():
+        print('应用正在更新，暂缓启动后台。')
+        return
+
+    # 端口已被占用时安静退出，由启动器核对现有服务的项目归属。
     with socket.socket() as s:
         if s.connect_ex(("127.0.0.1", PORT)) == 0:
             print(f"已有控制台服务在 http://127.0.0.1:{PORT} ，本实例退出。")

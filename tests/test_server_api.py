@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -143,6 +144,55 @@ class ServerApiTests(IsolatedCase):
                 with self.assertRaises(HTTPError) as failure:
                     urlopen(self.base + path, timeout=5).close()
                 self.assertEqual(failure.exception.code, 404)
+
+    def test_runtime_identifies_the_current_project_for_desktop_clients(self):
+        status, payload = self.get('/api/runtime')
+        data_root = self.server_mod.ROOT.resolve().as_posix()
+        if self.server_mod.os.name == 'nt':
+            data_root = data_root.lower()
+        expected = hashlib.sha256(data_root.encode('utf-8')).hexdigest()
+        self.assertEqual(status, 200)
+        self.assertEqual(payload['api_version'], 1)
+        self.assertTrue(payload['desktop_daily_actions'])
+        self.assertEqual(payload['instance_id'], expected)
+        self.assertNotIn(data_root, json.dumps(payload, ensure_ascii=False).lower())
+        self.assertGreater(payload['pid'], 0)
+        self.assertTrue(payload['running_version'])
+
+    def test_manual_writes_serialize_between_concurrent_console_clients(self):
+        active = 0
+        maximum = 0
+        lock = threading.Lock()
+
+        def write(action, payload):
+            nonlocal active, maximum
+            with lock:
+                active += 1
+                maximum = max(maximum, active)
+            time.sleep(.12)
+            with lock:
+                active -= 1
+            return {'ok': True}
+
+        with patch.object(self.server_mod, 'manual_action', side_effect=write), ThreadPoolExecutor(2) as clients:
+            requests = [clients.submit(self.post, '/api/manual', {'action': 'add'}) for _ in range(2)]
+            self.assertEqual([call.result()[0] for call in requests], [200, 200])
+        self.assertEqual(maximum, 1)
+
+    def test_desktop_publish_replays_the_recorded_task_without_a_second_dispatch(self):
+        payload = {'op': 'publish', 'days': 7, 'expected_preview_revision': 'a' * 64,
+                   'client_request_id': 'b' * 32}
+        with patch.dict(self.server_mod.TASKS, {}, clear=True), patch.object(self.server_mod.EXEC, 'submit') as worker:
+            status, accepted = self.post('/api/tasks', payload)
+            self.assertEqual(status, 200)
+            cache_store.update_task(accepted['task_id'], 'done', result_summary={'sent': True})
+            self.server_mod.TASKS[accepted['task_id']]['status'] = 'done'
+            status, repeated = self.post('/api/tasks', payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(repeated['task_id'], accepted['task_id'])
+            worker.assert_called_once()
+            _, runs = self.get('/api/runs?limit=10')
+            self.assertEqual(runs['history'][0]['client_request_id'], payload['client_request_id'])
 
     def test_preview_finishes_while_platform_executor_is_occupied(self):
         release = threading.Event()

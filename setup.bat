@@ -20,6 +20,6 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo Opening the console. Follow Management - Setup Guide to finish configuration.
+echo Opening the console. Use the settings and setup guide to finish configuration.
 call "%~dp0console.bat"
 exit /b %ERRORLEVEL%

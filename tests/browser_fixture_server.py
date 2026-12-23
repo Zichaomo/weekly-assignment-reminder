@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import socket
 import struct
 import sys
 import tempfile
@@ -58,6 +59,9 @@ def main():
     import notify
     local_publish = hub.run_publish
     local_submit = server.submit_task
+    local_task = server.run_task
+    daily_desktop = os.environ.get('HOMEWORK_DESKTOP_DAILY_FIXTURE') == '1'
+    management_desktop = os.environ.get('HOMEWORK_DESKTOP_MANAGEMENT_FIXTURE') == '1'
 
     # Hard isolation: no real config, platform fetch, browser launch, or send
     # entry point may run inside the fixture.
@@ -83,6 +87,28 @@ def main():
 
     server.submit_task = blocked("server.submit_task")
     server.schedule_control.change = blocked('schedule mutation')
+    if management_desktop:
+        weekly_schedule = {'name': 'BUCT-Homework-Weekly', 'registered': True, 'enabled': True, 'state': 3,
+                           'schedule_time': '09:00', 'days': 7, 'next_run': '2099-01-04 09:00:00', 'matches_project': True}
+        revision = 1
+
+        def desktop_schedule(*args):
+            return {'available': True, 'tasks': [dict(weekly_schedule)], 'revision': str(revision),
+                    'last_attempt': {}, 'last_success': {}}
+
+        def change_desktop_schedule(action, time_text, days, catchup):
+            nonlocal revision
+            if (not isinstance(time_text, str) or len(time_text) != 5 or not 1 <= days <= 30):
+                raise ValueError('请选择有效的发布时间和提醒天数')
+            if time_text == '13:13' and action == 'set':
+                return {'ok': False, 'error': '未完成Windows权限确认，定时设置未保存。'}
+            weekly_schedule.update(enabled=action == 'set', schedule_time=time_text, days=days,
+                                   next_run=f'2099-01-04 {time_text}:00')
+            revision += 1
+            return {'ok': True, 'note': '隔离定时设置已保存'}
+
+        server.schedule_status.snapshot = desktop_schedule
+        server.schedule_control.change = change_desktop_schedule
     server.run_task = blocked("server.run_task")
     hub.run_publish = blocked("hub.run_publish")
     import edge_cred
@@ -203,13 +229,83 @@ def main():
         result=content_pipeline.ingest_html(raw,'https://course.buct.edu.cn/fixture')
         cache_store.save_content(entry['item_key'],result,scope=scope)
 
+    if os.environ.get('HOMEWORK_DESKTOP_FIXTURE') == '1':
+        index['202'] = '示例选修课'
+        scrape.COURSES_FILE.write_text(json.dumps({'courses': index}, ensure_ascii=False), encoding='utf-8')
+        scrape.save_electives({'courses': {'202': {'name': index['202']}}})
+        scan = 'desktop-scan'
+        version = cache_store.version_hash(index)
+        cache_store.begin_scan(scan, mode='deadline-only', expected_lids=index, tests_requested=daily_desktop,
+                               course_index_version=version, scope=scope)
+        existing = cache_store.load_items(scope)
+        elective = {'hwtid': '9101', 'title': '个人提醒选修作业',
+                    'deadline': (datetime.now()+timedelta(days=5, hours=2)).strftime('%Y-%m-%d %H:%M')}
+        for lid, rows in [('101', existing), ('202', [elective])]:
+            cache_store.commit_course_scan(scan, lid=lid, course=index[lid], homeworks=rows, tests=[],
+                                           homework_status='ok', tests_status='empty' if daily_desktop else 'disabled',
+                                           index_version=version, scope=scope)
+        cache_store.update_scan(scan, status='complete', finished_at=time.time())
+        manual.save([{'id': 1, 'course': '示例小组讨论', 'title': '示例手动作业',
+                      'deadline': (datetime.now()+timedelta(days=6)).strftime('%Y-%m-%d %H:%M'),
+                      'note': '准备汇报提纲', 'done': False}])
+        from base64 import b64encode
+        from assignment_supplements import save as save_supplement
+        save_supplement(item['item_key'], {'expected_revision': 'none', 'expected_identity_generation': 0,
+                        'text': '示例补充要求', 'images': [{'data': b64encode(cell_image).decode('ascii')}]})
+
+    if daily_desktop:
+        def desktop_list(days, fetch, *args, **kwargs):
+            if not fetch:
+                return local_run_list(days, False, *args, **kwargs)
+            scan = kwargs['scan_id']
+            requested = kwargs.get('lids') or list(index)
+            version = cache_store.version_hash(index)
+            cache_store.begin_scan(scan, mode='deadline-only', expected_lids=index, requested_lids=requested,
+                                   tests_requested=not kwargs.get('no_tests'), course_index_version=version, scope=scope)
+            if not kwargs.get('lids'):
+                run_history.emit('登录状态已过期，正在自动续登')
+                time.sleep(6)
+            existing = cache_store.load_items(scope)
+            for lid in requested:
+                rows = [row for row in existing if row.get('lid') == lid]
+                if lid == '101' and not kwargs.get('lids') and not any(row['hwtid'] == '9201' for row in rows):
+                    rows.append({'hwtid': '9201', 'title': '待补正文作业', 'deadline': deadline})
+                cache_store.commit_course_scan(scan, lid=lid, course=index[lid], homeworks=rows, tests=[],
+                                               homework_status='ok', tests_status='empty', index_version=version, scope=scope)
+            cache_store.update_scan(scan, status='complete', finished_at=time.time(), course_done=len(requested))
+            return local_run_list(days, False, include_expired=kwargs.get('include_expired', False))
+
+        def desktop_content(hwtid='', item_keys=None, hwtids=None, force=False, limit=None):
+            text = '单条正文刷新完成' if force else '隔离正文补齐完成'
+            for key in item_keys or []:
+                value = content_pipeline.ingest_html(f'<p>{text}</p>', 'https://course.buct.edu.cn/fixture')
+                cache_store.save_content(key, value, scope=scope)
+            return {'ok': True, 'requested': len(item_keys or []), 'failed': 0, 'updated': len(item_keys or [])}
+
+        hub.run_list = desktop_list
+        hub.run_content = desktop_content
+        notify.load_config = lambda: {'channel': 'wecom', 'wecom_webhook': 'https://fixture.invalid/class',
+                                      'personal': {'enabled': True, 'channel': 'wecom', 'wecom_webhook': 'https://fixture.invalid/personal'}}
+        notify.dispatch = lambda text, channel, config, audience='class': audience == 'class'
+        notify.log_push = lambda *args, **kwargs: None
+        notify.recent_duplicate = lambda *args, **kwargs: None
+
     def preview_only(op, params):
+        if management_desktop and op in ('check-login', 'login', 'refresh-courses'):
+            return {'ok': True}
+        if daily_desktop:
+            if op in ('preview', 'publish'):
+                return local_publish(int(params.get('days', 7)), op == 'preview', None,
+                                     expected_preview_revision=params.get('expected_preview_revision'))
+            if op in ('fetch', 'content'):
+                return local_task(op, params)
         if op != 'preview':
             raise FixtureIsolationError('only local preview is enabled')
         return local_publish(int(params.get('days',7)), True, 'none')
 
     def submit_preview_only(op, params):
-        if op != 'preview':
+        if not (op == 'preview' or (daily_desktop and op in ('fetch', 'content', 'publish'))
+                or (management_desktop and op in ('check-login', 'login', 'refresh-courses'))):
             raise FixtureIsolationError('platform/send task forbidden')
         return local_submit(op, params)
 
@@ -260,7 +356,30 @@ def main():
             'status': 'ready', 'source_version': 'rule-reminder-v1', 'text': text,
             'blocks': [{'id': 'long-body', 'type': 'paragraph', 'text': text}]}, scope=scope)
 
+    if management_desktop:
+        for run_number in range(21):
+            run_id = f'desktop-earlier-run-{run_number}'
+            cache_store.register_task(run_id, f'{scope}|preview|{run_id}', 'preview', {})
+            cache_store.update_task(run_id, 'done', result_summary={'ok': True})
+
+    publish_requests = 0
+
     class FixtureHandler(server.Handler):
+        def _body(self):
+            nonlocal publish_requests
+            params = super()._body()
+            if daily_desktop and self.path == '/api/tasks' and params.get('op') == 'publish':
+                publish_requests += 1
+                self.drop_publish_reply = publish_requests == 2
+            return params
+
+        def _send(self, code, body, *args, **kwargs):
+            if getattr(self, 'drop_publish_reply', False) and code == 200 and body.get('task_id'):
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
+            return super()._send(code, body, *args, **kwargs)
+
         def _do_GET(self):
             if urlparse(self.path).path == "/favicon.ico":
                 return self._send(204, None, raw=b"")
